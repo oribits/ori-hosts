@@ -1,0 +1,70 @@
+# Contributing to orihosts
+
+Thanks for helping. Bug reports, ideas and pull requests are all welcome.
+
+## Reporting a bug or asking for a feature
+
+Open an issue. For a bug, say what you ran, what you expected and what happened, and include:
+
+- the output of `orihosts --version` and `dotnet --info`;
+- your operating system;
+- the `orihosts.json` involved, if any, with secrets and real names removed.
+
+## Making a change
+
+1. Fork the repository and create a branch from `main`.
+2. Build and test:
+
+   ```
+   dotnet build
+   dotnet test
+   ```
+
+3. Try your change against the sample apps:
+
+   ```
+   cd samples
+   dotnet run --project ../src/OriHosts -- up
+   dotnet run --project ../src/OriHosts -- list
+   dotnet run --project ../src/OriHosts -- down
+   ```
+
+   Run `down` before you rebuild. A started host runs under the tool's own `orihosts.exe`, which keeps the build
+   output locked while it runs.
+
+4. Open a pull request that says what changed and why. Link the issue if there is one.
+
+For a large change, open an issue first so we can agree on the approach before you put in the work.
+
+## Rules the build and the review check
+
+- **Warnings are errors**, formatting included (`.editorconfig`, Roslynator.Formatting.Analyzers). `dotnet format`
+  fixes most of it.
+- **Tests come with the change.** `src/OriHosts.Core` logic is tested in `tests/OriHosts.Core.Tests`; the command
+  line and the dashboard in `tests/OriHosts.IntegrationTests`.
+- **Schemas are generated.** After changing the config classes, run
+
+  ```
+  orihosts config schema --out schemas/orihosts.schema.json
+  orihosts config schema --user --out schemas/orihosts.user.schema.json
+  ```
+
+  A test fails until you do.
+- **Made-up names only** in fixtures, samples, docs and screenshots: no real projects, paths, people or secrets.
+- **Docs follow the code.** A new command or option goes in the README and in `docs/guide/`.
+- **The dashboard loads nothing from elsewhere.** Its page allows only its own files, so no inline scripts, no CDN
+  and no `eval`.
+
+## Commit messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org/): `type(optional scope): lower-case summary`, for
+example `fix(dashboard): keep the filter when the list refreshes`.
+
+- Types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`.
+- A breaking change gets `!` after the type (`feat!: ...`) or a `BREAKING CHANGE:` footer.
+- When a commit mixes kinds, use the type of its main change.
+
+## License
+
+orihosts is under the [MIT License](LICENSE). By sending a contribution you agree that it is licensed under the same
+terms.

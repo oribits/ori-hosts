@@ -277,6 +277,8 @@ dotnet run --project src/OriHosts -- list
   list those words one per line in `tests/fixture-denylist.local.txt` (git-ignored).
 - The documentation site is in `docs/` (DocFX).
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a bug, send a change and write commit messages.
+
 ## License
 
 [MIT](LICENSE). Copyright (c) 2026 Ori Bits LLC. You may use, copy, change and share it, commercially too, as long as
