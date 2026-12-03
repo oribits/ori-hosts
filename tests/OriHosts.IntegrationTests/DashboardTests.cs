@@ -140,6 +140,7 @@ public sealed class DashboardTests : IAsyncLifetime
         Assert.DoesNotContain("https://", page);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/app.js"))).Status);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/app.css"))).Status);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/theme.js"))).Status);
     }
 
     [Fact]

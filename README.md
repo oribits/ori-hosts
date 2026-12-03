@@ -177,6 +177,9 @@ It shows the running hosts with live health, a host's details with its output st
 *up* and *down*, the catalog, the listening ports, the doctor's report and the config files. Hosts can be started,
 stopped and restarted from it. It runs until you press Ctrl+C; the hosts keep running.
 
+It has a light and a dark theme. By default it follows your system; the switch at the top right picks one, and the
+browser remembers the choice. Press `/` on any page to filter the catalog, and Esc to clear the filter.
+
 Access is limited to you:
 
 - It listens on `127.0.0.1` only and refuses any request whose `Host` header is not `localhost`, `127.0.0.1` or

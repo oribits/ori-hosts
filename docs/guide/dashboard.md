@@ -14,23 +14,34 @@ hosts keep running. The port is `dashboard.port` in the [user config](user-confi
 
 | Page | What it shows |
 |---|---|
-| Hosts | The running hosts with health, address, pid, uptime, memory and kind, each with Restart and Stop. Below them, every repository with an `orihosts.json`, with Up and Down buttons for all its hosts and for each group, and the dashboard's recent activity. |
+| Hosts | Counts of the hosts running, healthy and needing attention, and the memory they use. The running hosts with health, address, pid, uptime, memory and kind, each with Restart and Stop. Below them, every repository with an `orihosts.json`, with Up and Down buttons for all its hosts and for each group, and the dashboard's recent activity. |
 | A host | Opened from its name: its address, pid, kind and profile, start time, what started it, memory and threads, project, program and masked command line. Below, its captured output: the last 400 lines, then new lines as they are written. |
-| Catalog | The projects that can be started, with a filter by name or path, a Start button for each, and Scan again. |
+| Catalog | The projects that can be started, with a filter by name or path, a Start button for each, and Scan Again. Press `/` on any page to filter, Esc to clear. |
 | Ports | Every port that something listens on, with the process and the host it belongs to. A port open on every network interface is marked. |
-| Doctor | The [`doctor`](troubleshooting.md#doctor) report, with Check again. |
+| Doctor | The [`doctor`](troubleshooting.md#doctor) report, problems first, with counts and Check Again. |
 | Config | The user config and each `orihosts.json` in effect, read-only, with values that look like secrets masked, and any problems found in them. |
 
 ![A host's page: its details and its output, streaming](../images/dashboard-host.png)
 
+## Themes
+
+The dashboard has a light and a dark theme. By default it follows your system's setting. The switch at the top
+right picks System, Light or Dark, and the browser remembers the choice for the next run.
+
+## Live pages
+
 The Hosts, Catalog and host pages update by themselves: the page receives the whole state every three seconds. The
 config files are read again each time, so edits show without a restart.
+
+## Buttons
 
 What the buttons do:
 
 - Start uses the launch profile and watch setting from `orihosts.json`, as `orihosts start` with no options does.
   It returns at once, without waiting for the host to answer; the host list shows it when it runs.
 - Stop asks the host to finish, as `orihosts stop` does.
+- A protected host's buttons are off unless the user config has `"dashboard": { "allowForce": true }`. With it,
+  the action asks for confirmation in a side panel first.
 - Restart stops the host and starts it again with the same profile and watch setting. Like `orihosts restart`, it
   works for hosts started from a catalog project and for protected hosts.
 - Up starts the repository's hosts in dependency order, each once the one before is up. It stops at the first host

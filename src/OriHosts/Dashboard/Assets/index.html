@@ -3,25 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>orihosts</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to Content</a>
   <header class="bar">
-    <a class="brand" href="#/hosts"><span class="mark" aria-hidden="true"></span>orihosts</a>
+    <a class="brand" href="#/hosts"><img src="/favicon.svg" alt="" width="22" height="22"><span class="text">orihosts</span></a>
     <nav id="nav" aria-label="Sections">
-      <a href="#/hosts">Hosts</a>
-      <a href="#/catalog">Catalog</a>
-      <a href="#/ports">Ports</a>
-      <a href="#/doctor">Doctor</a>
-      <a href="#/config">Config</a>
+      <a href="#/hosts" data-icon="hosts">Hosts<span class="count" id="host-count" hidden></span></a>
+      <a href="#/catalog" data-icon="catalog">Catalog</a>
+      <a href="#/ports" data-icon="ports">Ports</a>
+      <a href="#/doctor" data-icon="doctor">Doctor</a>
+      <a href="#/config" data-icon="config">Config</a>
     </nav>
-    <span id="live" class="live" role="status">connecting…</span>
+    <span id="live" class="live" role="status">Connecting…</span>
+    <div id="theme" class="theme" role="group" aria-label="Theme"></div>
   </header>
   <div id="toast" class="toast" role="alert" hidden></div>
   <main id="main" tabindex="-1"></main>
-  <footer class="foot"><span id="version"></span> · this machine only</footer>
+  <aside id="panel" class="side" hidden aria-modal="true" role="dialog" aria-labelledby="panel-title"></aside>
+  <footer class="foot"><span id="copyright"></span><span id="version"></span><span>This machine only</span></footer>
   <script type="module" src="/app.js"></script>
 </body>
 </html>
