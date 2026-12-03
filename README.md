@@ -62,8 +62,6 @@ orihosts                                   # see it running
 > choose and nothing else to edit before `orihosts scan`. Repeat `--root` for several folders; leave it out and the
 > command asks. `orihosts config path` shows where the file is, `--dry-run` shows what would be written.
 
-The option spellings of the earlier PowerShell scripts (`-Force`, `-WhatIf`, `-All`) are still accepted.
-
 ## `orihosts.json`
 
 `orihosts init`, run in a repository, reads the solution with the .NET CLI, keeps the projects that run (no
