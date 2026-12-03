@@ -57,8 +57,7 @@ orihosts start shop                        # start one and wait until it answers
 orihosts                                   # see it running
 ```
 
-`orihosts migrate --from <hosts.json>` imports the config of the earlier PowerShell scripts. The old option
-spellings (`-Force`, `-WhatIf`, `-All`) are still accepted.
+The option spellings of the earlier PowerShell scripts (`-Force`, `-WhatIf`, `-All`) are still accepted.
 
 ## `orihosts.json`
 
@@ -123,10 +122,10 @@ projects, such as which host depends on which: it prints those as notes and leav
 | `watch` | A live table of the running hosts. |
 | `dashboard` (`serve`) | The web dashboard. |
 | `ef <host> …` | `dotnet ef` for a host, guarded. See below. |
-| `init`, `migrate`, `config show\|validate\|schema\|path` | Write and inspect the config files. |
+| `init`, `config show\|validate\|schema\|path` | Write and inspect the config files. |
 | `completion <pwsh\|bash\|zsh>` | Print a tab-completion script for the shell. |
 
-`start`, `stop`, `restart`, `up`, `down`, `killall`, `tidy`, `clean`, `init`, `migrate` and `ef` take `--dry-run`: they print what they would do and do nothing.
+`start`, `stop`, `restart`, `up`, `down`, `killall`, `tidy`, `clean`, `init` and `ef` take `--dry-run`: they print what they would do and do nothing.
 
 | Exit code | Meaning |
 |---|---|

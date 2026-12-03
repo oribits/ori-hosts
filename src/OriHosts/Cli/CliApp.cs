@@ -37,7 +37,6 @@ public static class CliApp
         ReadCommands.AddTo(root, context);
         LifecycleCommands.AddTo(root, context);
         HousekeepingCommands.AddTo(root, context);
-        SetupCommands.AddTo(root, context);
         RepoCommands.AddTo(root, context);
         DashboardCommands.AddTo(root, context);
         EfCommands.AddTo(root, context);

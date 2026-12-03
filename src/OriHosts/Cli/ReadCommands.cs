@@ -70,7 +70,7 @@ public static partial class ReadCommands
         command.SetAction((parse, _) => context.RunAsync(() => {
             HostWorkspace workspace = context.Workspace;
             if (workspace.Config.Roots.Count == 0) {
-                context.Warn("No roots are configured, so there is nothing to scan. Run 'orihosts init --global' or 'orihosts migrate'.");
+                context.Warn("No roots are configured, so there is nothing to scan. Run 'orihosts init --global'.");
             }
 
             IReadOnlyList<CatalogEntry> entries = parse.GetValue(name) is { Length: > 0 } wanted ?

@@ -186,21 +186,6 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task Migrate_writes_the_config_once()
-    {
-        string old = _temp.Write("hosts.json", """{ "roots": [ "C:\\Code" ], "healthTimeoutMs": 900 }""");
-        File.Delete(_paths.UserConfigFile);
-
-        Assert.Equal(ExitCodes.Ok, await RunAsync("migrate", "--from", old, "--dry-run"));
-        Assert.False(File.Exists(_paths.UserConfigFile));
-
-        Assert.Equal(ExitCodes.Ok, await RunAsync("migrate", "--from", old));
-        Assert.Equal(900, UserConfigLoader.Load(_paths.UserConfigFile).Health.TimeoutMs);
-
-        Assert.Equal(ExitCodes.Refused, await RunAsync("migrate", "--from", old));
-    }
-
-    [Fact]
     public async Task A_broken_config_is_a_clear_error_not_a_stack_trace()
     {
         File.WriteAllText(_paths.UserConfigFile, """{ "rots": [] }""");

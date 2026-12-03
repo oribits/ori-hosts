@@ -331,38 +331,24 @@ public static class RepoCommands
                 ExitCodes.Refused);
         }
 
-        bool interactive = console.Profile.Capabilities.Interactive;
-        UserConfig? config = null;
-        if (roots.Length == 0 && LegacyConfigOnPath() is { } legacy) {
-            if (interactive &&
-                await console.ConfirmAsync($"Found the PowerShell module's {legacy}. Import it?", defaultValue: true, cancellation)) {
-                config = HostsJsonImporter.Import(File.ReadAllText(legacy), legacy);
-            }
-            else {
-                console.MarkupLineInterpolated(
-                    $"[grey]note:[/] 'orihosts migrate --from \"{legacy}\"' imports the PowerShell module's settings instead.");
-            }
+        if (roots.Length == 0 && console.Profile.Capabilities.Interactive) {
+            string answer = await console.AskAsync<string>(
+                "Folders that hold your repositories (several: separate with ';'):", cancellation);
+            roots = answer.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
-        if (config is null) {
-            if (roots.Length == 0 && interactive) {
-                string answer = await console.AskAsync<string>(
-                    "Folders that hold your repositories (several: separate with ';'):", cancellation);
-                roots = answer.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            }
-
-            if (roots.Length == 0) {
-                throw new CliException("Say where your repositories are: --root <folder> (repeat for several).", ExitCodes.Usage);
-            }
-
-            if (roots.FirstOrDefault(r => !Directory.Exists(r)) is { } missing) {
-                throw new CliException($"{missing} is not a folder.", ExitCodes.Usage);
-            }
-
-            config = new UserConfig { Roots = [.. roots.Select(Path.GetFullPath)] };
+        if (roots.Length == 0) {
+            throw new CliException("Say where your repositories are: --root <folder> (repeat for several).", ExitCodes.Usage);
         }
 
-        config.Schema = noSchema ? null : $"./{ConfigSchema.UserFileName}";
+        if (roots.FirstOrDefault(r => !Directory.Exists(r)) is { } missing) {
+            throw new CliException($"{missing} is not a folder.", ExitCodes.Usage);
+        }
+
+        var config = new UserConfig {
+            Roots = [.. roots.Select(Path.GetFullPath)],
+            Schema = noSchema ? null : $"./{ConfigSchema.UserFileName}",
+        };
         if (dryRun) {
             console.MarkupLineInterpolated($"[grey]Would write {target}:[/]");
             context.Output.WriteLine(UserConfigLoader.Serialize(config));
@@ -377,15 +363,6 @@ public static class RepoCommands
         console.MarkupLineInterpolated($"[green]Wrote {target}[/]: {config.Roots.Count} roots. Run 'orihosts scan' next.");
         return ExitCodes.Ok;
     }
-
-    /// <summary>The hosts.json beside the old ori-hosts command, when that is on PATH.</summary>
-    private static string? LegacyConfigOnPath() =>
-        (Environment.GetEnvironmentVariable("PATH") ?? "")
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(dir => dir.Trim('"'))
-            .Where(dir => File.Exists(Path.Combine(dir, "ori-hosts.cmd")) || File.Exists(Path.Combine(dir, "ori-hosts.ps1")))
-            .Select(dir => Path.Combine(dir, "hosts.json"))
-            .FirstOrDefault(File.Exists);
 
     private static Command ConfigCommand(CliContext context)
     {

@@ -22,7 +22,6 @@ for example to try the tool without touching your own.
 ## Writing it
 
 - `orihosts init --global --root C:\Code` writes it with your roots and the defaults below.
-- `orihosts migrate --from <hosts.json>` writes it from the earlier PowerShell scripts' settings.
 - Edit it by hand, then run `orihosts config validate`.
 
 Without the file, every setting has its default and there are no roots, so nothing is scanned.

@@ -22,7 +22,6 @@ The options and descriptions on this page are those `orihosts <command> --help` 
 | [`clean`](#clean) | | Delete the bin and obj folders of the .NET projects under a folder. |
 | [`watch`](#watch) | | A live table of the running hosts, with what started and stopped. |
 | [`completion`](#completion) | | Print a script that completes commands and host names. |
-| [`migrate`](#migrate) | | Import the earlier PowerShell scripts' `hosts.json` as this tool's user config. |
 | [`up`](#up) | | Start this repository's hosts in dependency order, waiting for each to be healthy. |
 | [`down`](#down) | | Stop this repository's hosts, each before what it depends on. |
 | [`build`](#build) | | Build the projects behind hosts with `dotnet build`. |
@@ -471,10 +470,10 @@ EF Core project's `DbContext` and the `ef.guard` to add, and a host whose `appse
 host's `localhost` port, which may need a `dependsOn`. An existing file is refused with exit code `3` unless you add
 `--force`.
 
-With `--global`, `init` writes the [user config](user-config.md) with the given roots, each of which must be an
-existing folder. Without `--root`, in an interactive terminal, it asks for them. If the earlier PowerShell scripts
-are on `PATH` with their `hosts.json`, it offers to import that file instead. It also writes
-`orihosts.user.schema.json` beside the config, unless `--no-schema`.
+With `--global`, `init` writes the [user config](user-config.md) to its default path,
+`%APPDATA%\orihosts\config.json` (or under `ORIHOSTS_HOME` when that is set), with the given roots and every other
+setting at its default. Each root must be an existing folder. Without `--root`, in an interactive terminal, it asks
+for them. It also writes `orihosts.user.schema.json` beside the config, unless `--no-schema`.
 
 ### config
 
@@ -498,22 +497,6 @@ refers to a variable with `${NAME}`.
 
 `config validate` exits with `2` when it finds a problem. A file named `orihosts.json` is checked as a repository
 file; any other file as a user config.
-
-### migrate
-
-```text
-orihosts migrate --from <from> [options]
-```
-
-| Option | Description |
-|---|---|
-| `--from <from>` | The earlier PowerShell scripts' `hosts.json`. Required. |
-| `--dry-run` | Show the result without writing it. |
-| `--force` | Replace an existing config file. |
-
-Reads the `hosts.json` of the earlier PowerShell scripts and writes its roots, protected hosts and instances as the
-user config. An existing user config is refused with exit code `3` unless you add `--force`. A key it does not know
-is an error. The earlier spellings of options keep working, see [Earlier spellings](#earlier-spellings).
 
 ## Housekeeping
 
