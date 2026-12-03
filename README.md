@@ -62,6 +62,33 @@ orihosts                                   # see it running
 > choose and nothing else to edit before `orihosts scan`. Repeat `--root` for several folders; leave it out and the
 > command asks. `orihosts config path` shows where the file is, `--dry-run` shows what would be written.
 
+## Try it on the sample apps
+
+`samples/` holds two small apps and the `orihosts.json` that ties them together:
+
+| Host | What it is |
+|---|---|
+| `worker` | A background worker. It listens on no port, so it counts as healthy while it runs. |
+| `web` | An ASP.NET Core app on http://localhost:7811. It depends on `worker`, so it starts after it. |
+
+From a clone, with only the .NET SDK and without installing the tool or writing any config:
+
+```
+cd samples
+dotnet run --project ../src/OriHosts -- up          # build, then start worker and web, each once it is healthy
+dotnet run --project ../src/OriHosts --             # list what runs, with health
+dotnet run --project ../src/OriHosts -- logs web    # show web's output
+dotnet run --project ../src/OriHosts -- dashboard   # open the dashboard in your browser; Ctrl+C ends it
+dotnet run --project ../src/OriHosts -- down        # stop web, then worker
+```
+
+Run them from `samples`: the tool finds the `orihosts.json` in the folder you run it from, so `web` and `worker` are
+known by their short names. With the tool installed, type `orihosts up`, `orihosts`, `orihosts dashboard` and so on in
+the same folder.
+
+Run `down` before you change and rebuild the tool. Each started host runs under a supervisor that is the tool's own
+executable, and the build cannot replace that file while one runs.
+
 ## `orihosts.json`
 
 `orihosts init`, run in a repository, reads the solution with the .NET CLI, keeps the projects that run (no
