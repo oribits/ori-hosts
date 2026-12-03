@@ -66,13 +66,6 @@ not have to be in the catalog.
 with camel-case property names. Command lines in it are already masked (see
 [How it works](how-it-works.md#masking-secrets)).
 
-### Earlier spellings
-
-Options written the way the earlier PowerShell scripts wrote them are accepted everywhere before `--`:
-`-Force` becomes `--force`, `-LaunchProfile dev` becomes `--launch-profile dev`, `-Tail:20` becomes `--tail 20`,
-`-WhatIf` becomes `--dry-run` and `-TimeoutSec` becomes `--timeout`. The rule is a dash, a capital letter, then
-letters only.
-
 ### Exit codes
 
 | Code | Meaning |

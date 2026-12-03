@@ -68,11 +68,11 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task List_as_json_is_redacted_and_accepts_the_old_spellings()
+    public async Task List_as_json_is_redacted()
     {
         RunShop(commandLine: "Shop.Web.exe --api-key made-up-key-123");
 
-        Assert.Equal(ExitCodes.Ok, await RunAsync("list", "-All", "-NoHealth", "--json"));
+        Assert.Equal(ExitCodes.Ok, await RunAsync("list", "--all", "--no-health", "--json"));
 
         string json = _output.ToString();
         Assert.Contains("\"name\": \"shop\"", json);
@@ -108,7 +108,7 @@ public sealed class CliTests : IDisposable
     {
         RunShop();
 
-        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop", "-WhatIf"));
+        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop", "--dry-run"));
         Assert.Empty(_killer.Killed);
         Assert.Contains("Would stop shop (pid 41)", _screen.ToString());
 
@@ -194,17 +194,6 @@ public sealed class CliTests : IDisposable
         Assert.Contains("error:", _screen.ToString());
         Assert.Contains("rots", _screen.ToString());
     }
-
-    [Theory]
-    [InlineData(new[] { "list", "-All", "-NoHealth" }, new[] { "list", "--all", "--no-health" })]
-    [InlineData(
-        new[] { "start", "shop", "-LaunchProfile", "https", "-WhatIf" },
-        new[] { "start", "shop", "--launch-profile", "https", "--dry-run" })]
-    [InlineData(new[] { "logs", "shop", "-Tail:20", "-f" }, new[] { "logs", "shop", "--tail", "20", "-f" })]
-    [InlineData(new[] { "start", "shop", "-TimeoutSec", "30" }, new[] { "start", "shop", "--timeout", "30" })]
-    [InlineData(new[] { "port", "-1", "--", "-Force" }, new[] { "port", "-1", "--", "-Force" })]
-    public void Old_spellings_become_new_ones(string[] typed, string[] expected) =>
-        Assert.Equal(expected, LegacyArgs.Normalize(typed));
 
     public void Dispose()
     {

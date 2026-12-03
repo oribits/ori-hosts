@@ -27,7 +27,7 @@ public static class CliApp
             output ?? Console.Out);
 
         RootCommand root = Build(context);
-        int routed = await context.RunAsync(() => Task.FromResult(Route(LegacyArgs.Normalize(args), root, context, out args)));
+        int routed = await context.RunAsync(() => Task.FromResult(Route(args, root, context, out args)));
         return routed != ExitCodes.Ok ? routed : await root.Parse(args).InvokeAsync();
     }
 
