@@ -55,7 +55,8 @@ See [How it works](how-it-works.md#starting-a-host).
 
 ## First steps
 
-Tell the tool where your repositories are. This writes the [user config](user-config.md):
+Tell the tool where your repositories are. This writes the [user config](user-config.md) to its default path,
+`%APPDATA%\orihosts\config.json`, with every other setting at its default:
 
 ```text
 orihosts init --global --root C:\Code

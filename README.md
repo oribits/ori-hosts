@@ -50,12 +50,17 @@ keeps the tool's files open, and the update fails while one is alive.
 ## First steps
 
 ```
-orihosts init --global --root C:\Code      # write the user config; C:\Code holds your repositories
+orihosts init --global --root C:\Code      # one-time setup: C:\Code holds your repositories
 orihosts scan                              # find the projects under the roots
 orihosts catalog                           # list what can be started
 orihosts start shop                        # start one and wait until it answers
 orihosts                                   # see it running
 ```
+
+> **Setup is one command.** `orihosts init --global` writes the user config to its default path,
+> `%APPDATA%\orihosts\config.json`, with your roots and every other setting at its default. There is no path to
+> choose and nothing else to edit before `orihosts scan`. Repeat `--root` for several folders; leave it out and the
+> command asks. `orihosts config path` shows where the file is, `--dry-run` shows what would be written.
 
 The option spellings of the earlier PowerShell scripts (`-Force`, `-WhatIf`, `-All`) are still accepted.
 
