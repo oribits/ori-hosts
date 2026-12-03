@@ -340,7 +340,7 @@ function catalogPage() {
           oninput: (event) => { filter = event.target.value; render(); },
           onkeydown: (event) => { if (event.key === 'Escape') { filter = ''; event.target.value = ''; render(); } },
         }),
-        button({ key: 'scan', label: 'Scan Again', run: () => act('scan', () => post('/api/catalog/scan')) }))),
+        button({ key: 'scan', label: 'Scan again', run: () => act('scan', () => post('/api/catalog/scan')) }))),
     items.length
       ? table([['Name'], ['Framework'], ['Ports'], ['Profiles'], ['Project'], ['']], rows)
       : wanted
@@ -424,8 +424,9 @@ async function doctorPage() {
   return [
     h('div', { class: 'head' },
       h('div', null, h('h1', null, 'Doctor'),
-        h('p', { class: 'lead' }, problems ? 'Problems found: they are listed first in each section.' : warnings ? 'Some things to look at.' : 'All is well.')),
-      button({ label: 'Check Again', run: () => render() })),
+        h('p', { class: 'lead' }, problems ? 'Problems found: they are listed first in each section.' : warnings ? 'Some things to look at.' : 'All is well.',
+          ' ', h('span', { class: 'when' }, `Last checked at ${clock(Date.now())}.`))),
+      button({ label: 'Check again', title: 'Look at the hosts, ports and tools again; the catalog is scanned from the Catalog page', run: () => render() })),
     h('div', { class: 'stats' },
       stat('Checks Passed', count('Ok'), 'ok'),
       stat('Warnings', warnings, warnings ? 'warn' : null),

@@ -16,9 +16,9 @@ hosts keep running. The port is `dashboard.port` in the [user config](user-confi
 |---|---|
 | Hosts | Counts of the hosts running, healthy and needing attention, and the memory they use. The running hosts with health, address, pid, uptime, memory and kind, each with Restart and Stop. Below them, every repository with an `orihosts.json`, with Up and Down buttons for all its hosts and for each group, and the dashboard's recent activity. |
 | A host | Opened from its name: its address, pid, kind and profile, start time, what started it, memory and threads, project, program and masked command line. Below, its captured output: the last 400 lines, then new lines as they are written. |
-| Catalog | The projects that can be started, with a filter by name or path, a Start button for each, and Scan Again. Press `/` on any page to filter, Esc to clear. |
+| Catalog | The projects that can be started, with a filter by name or path, a Start button for each, and Scan again. Press `/` on any page to filter, Esc to clear. |
 | Ports | Every port that something listens on, with the process and the host it belongs to. A port open on every network interface is marked. |
-| Doctor | The [`doctor`](troubleshooting.md#doctor) report, problems first, with counts and Check Again. |
+| Doctor | The [`doctor`](troubleshooting.md#doctor) report, problems first, with counts, the time it last checked, and Check again. Check again looks at hosts, ports and tools again; it does not rescan the catalog (Scan again on the Catalog page does). |
 | Config | The user config and each `orihosts.json` in effect, read-only, with values that look like secrets masked, and any problems found in them. |
 
 ![A host's page: its details and its output, streaming](../images/dashboard-host.png)

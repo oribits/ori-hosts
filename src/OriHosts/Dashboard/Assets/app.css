@@ -76,6 +76,9 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
 svg.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Segoe UI's line box sits its letters a pixel below its middle, so an icon centred beside a word is moved to meet them. */
+nav a svg.icon, .back svg.icon, button svg.icon, .repo .file svg.icon { position: relative; top: 1px; }
+.theme button svg.icon { top: 0; }
 
 .skip { position: absolute; left: -999px; top: 8px; z-index: 10; padding: 8px 12px; background: var(--raised); border-radius: 6px; }
 .skip:focus { left: 8px; }
@@ -172,6 +175,7 @@ h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight:
 h2 .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
 h2.path { font: 600 13px var(--mono); word-break: break-all; }
 .lead { color: var(--muted); margin: 0 0 20px; font-size: 14.5px; }
+.lead .when { white-space: nowrap; }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .back { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 10px; font-weight: 500; }
