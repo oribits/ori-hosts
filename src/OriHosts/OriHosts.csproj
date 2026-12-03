@@ -5,6 +5,9 @@
     <AssemblyName>orihosts</AssemblyName>
     <RootNamespace>OriHosts</RootNamespace>
     <RollForward>Major</RollForward>
+    <!-- The Web SDK runs from the project's folder; 'dotnet run' should see the folder it was typed in, as the
+         installed tool does, so that it finds the orihosts.json there. -->
+    <RunWorkingDirectory>$(MSBuildStartupDirectory)</RunWorkingDirectory>
 
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
