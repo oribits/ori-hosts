@@ -1,0 +1,326 @@
+using OriHosts.Cli;
+using OriHosts.Config;
+using OriHosts.Core.Tests;
+using OriHosts.Tools;
+using Spectre.Console;
+
+namespace OriHosts.IntegrationTests;
+
+/// <summary>The commands that work from a repository's orihosts.json, run in-process against a made-up machine.</summary>
+public sealed class RepoCliTests : IDisposable
+{
+    private readonly TempFolder _temp = new();
+    private readonly FakeProcessInspector _processes = new();
+    private readonly FakePortInspector _ports = new();
+    private readonly FakeProcessKiller _killer = new();
+    private readonly FakeCommandRunner _runner = new();
+    private readonly StringWriter _screen = new();
+    private readonly StringWriter _output = new();
+    private readonly AppPaths _paths;
+    private readonly string _repo;
+    private string _directory;
+
+    public RepoCliTests()
+    {
+        _paths = AppPaths.UnderHome(_temp.PathTo("home"));
+        _repo = _temp.CreateFolder("shop");
+        _directory = _repo;
+        _temp.CreateFolder(Path.Combine("shop", ".git"));
+        _temp.WriteProject(Path.Combine("shop", "src", "Shop.Api"), "Shop.Api", "http://localhost:7401");
+        _temp.WriteProject(Path.Combine("shop", "src", "Shop.Web"), "Shop.Web", "http://localhost:7411");
+        foreach (string? project in new[] { "Shop.Api", "Shop.Web" }) {
+            _temp.Write(Path.Combine("shop", "src", project, "bin", "Debug", "net10.0", project + ".runtimeconfig.json"), "{}");
+        }
+
+        WriteRepoFile("""
+            {
+              "hosts": {
+                "web": { "project": "src/Shop.Web", "dependsOn": [ "api" ] },
+                "api": { "project": "src/Shop.Api", "env": { "Shop__ApiKey": "made-up-key-123", "Shop__Token": "${SHOP_TOKEN}", "Shop__Mode": "plain" } }
+              },
+              "groups": { "backend": [ "api" ] }
+            }
+            """);
+    }
+
+    private void WriteRepoFile(string json) => File.WriteAllText(Path.Combine(_repo, RepoConfig.FileName), json);
+
+    private async Task<int> RunAsync(params string[] args)
+    {
+        IAnsiConsole console = AnsiConsole.Create(new AnsiConsoleSettings {
+            Ansi = AnsiSupport.No,
+            ColorSystem = ColorSystemSupport.NoColors,
+            Interactive = InteractionSupport.No,
+            Out = new AnsiConsoleOutput(_screen),
+        });
+        console.Profile.Width = 500;
+        return await CliApp.RunAsync(
+            args,
+            () => new HostWorkspace(_paths, _processes, _ports, _runner, _killer, _directory) {
+                EnvironmentVariable = name => name == "SHOP_TOKEN" ? "made-up-token" : null,
+            },
+            console,
+            _output);
+    }
+
+    private void Run(string project, int pid)
+    {
+        _processes.Add(pid, _temp.PathTo("shop", "src", project, "bin", "Debug", "net10.0", project + ".exe"), project + ".exe");
+        _killer.Running.Add(pid);
+    }
+
+    [Fact]
+    public async Task Up_plans_every_host_with_dependencies_first()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("up", "--dry-run"));
+
+        string screen = _screen.ToString();
+        Assert.True(
+            screen.IndexOf("Would start shop/api", StringComparison.Ordinal) <
+            screen.IndexOf("Would start shop/web", StringComparison.Ordinal));
+        Assert.Contains("Would start shop/api", screen);
+    }
+
+    [Fact]
+    public async Task Up_for_a_group_starts_only_what_it_needs()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("up", "backend", "--dry-run"));
+
+        Assert.Contains("Would start shop/api", _screen.ToString());
+        Assert.DoesNotContain("shop/web", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Up_outside_a_repository_asks_for_init_or_a_name()
+    {
+        _directory = _temp.Root;
+
+        Assert.Equal(ExitCodes.Usage, await RunAsync("up"));
+
+        Assert.Contains("orihosts init", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Up_with_one_name_from_elsewhere_still_means_start()
+    {
+        _directory = _temp.Root;
+        UserConfigLoader.Save(new UserConfig { Roots = [_temp.Root] }, _paths.UserConfigFile);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("up", "shop/web", "--dry-run"));
+
+        Assert.Contains("Would start shop/web", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Down_stops_the_repository_s_hosts_dependants_first()
+    {
+        Run("Shop.Api", 51);
+        Run("Shop.Web", 52);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("down"));
+
+        Assert.Equal([52, 51], _killer.Killed);
+    }
+
+    [Fact]
+    public async Task Down_for_one_host_leaves_the_others()
+    {
+        Run("Shop.Api", 51);
+        Run("Shop.Web", 52);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("down", "web"));
+
+        Assert.Equal([52], _killer.Killed);
+    }
+
+    [Fact]
+    public async Task Build_runs_dotnet_build_for_each_project_and_stops_at_a_failure()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("build"));
+        Assert.Equal(2, _runner.Calls.Count(c => c.Contains(" build ")));
+        Assert.Contains("Shop.Api.csproj", _runner.Calls[0]);
+
+        _runner.Calls.Clear();
+        _runner.AttachedExitCode = 1;
+        Assert.Equal(ExitCodes.Failed, await RunAsync("build"));
+        Assert.Single(_runner.Calls);
+    }
+
+    [Fact]
+    public async Task Config_validate_says_what_is_wrong()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("config", "validate"));
+
+        WriteRepoFile("""{ "hosts": { "api": { "project": "src/Nowhere" } }, "roots": [ "C:\\" ] }""");
+        Assert.Equal(ExitCodes.Usage, await RunAsync("config", "validate"));
+        Assert.Contains("machine-wide", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Config_show_masks_what_looks_like_a_secret()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("config", "show", "--repo"));
+
+        string json = _output.ToString();
+        Assert.DoesNotContain("made-up-key-123", json);
+        Assert.Contains("${SHOP_TOKEN}", json);   // a reference is not a secret
+        Assert.Contains("plain", json);
+    }
+
+    [Fact]
+    public async Task Init_proposes_a_file_and_refuses_to_replace_one()
+    {
+        _temp.Write(Path.Combine("shop", "Shop.slnx"), "<Solution />");
+        _runner.Answer = call => call.Contains(" sln ") ?
+            new CommandResult(0, "src\\Shop.Api\\Shop.Api.csproj\nsrc\\Shop.Web\\Shop.Web.csproj\n", "") :
+            new CommandResult(
+                0,
+                """{ "Properties": { "OutputType": "Exe", "UsingMicrosoftNETSdkWeb": "true" }, "Items": { "PackageReference": [] } }""",
+                "");
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("init"));
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--dry-run"));
+
+        string json = _output.ToString();
+        Assert.Contains("\"api\"", json);
+        Assert.Contains("\"project\": \"src/Shop.Web/Shop.Web.csproj\"", json);
+        Assert.False(File.Exists(Path.Combine(_repo, ConfigSchema.RepoFileName)));   // a dry run writes nothing
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--force"));
+        Assert.True(File.Exists(Path.Combine(_repo, ConfigSchema.RepoFileName)));
+        Assert.Equal(["api", "web"], RepoConfigLoader.Load(Path.Combine(_repo, RepoConfig.FileName)).Hosts.Keys);
+    }
+
+    [Fact]
+    public async Task Init_global_writes_the_user_config_once()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--global", "--root", _temp.Root));
+        Assert.Equal([_temp.Root], UserConfigLoader.Load(_paths.UserConfigFile).Roots);
+        Assert.Equal(ExitCodes.Refused, await RunAsync("init", "--global", "--root", _temp.Root));
+    }
+
+    public void Dispose() => _temp.Dispose();
+}
+
+/// <summary>The ef command against a made-up machine: dotnet ef itself is never run.</summary>
+public sealed class EfCliTests : IDisposable
+{
+    private readonly TempFolder _temp = new();
+    private readonly FakeCommandRunner _runner = new();
+    private readonly StringWriter _screen = new();
+    private readonly AppPaths _paths;
+    private readonly string _repo;
+
+    public EfCliTests()
+    {
+        _paths = AppPaths.UnderHome(_temp.PathTo("home"));
+        _repo = _temp.CreateFolder("shop");
+        _temp.CreateFolder(Path.Combine("shop", ".git"));
+        _temp.WriteProject(Path.Combine("shop", "src", "Shop.Api"), "Shop.Api", "http://localhost:7401");
+        _temp.WriteProject(Path.Combine("shop", "src", "Shop.Web"), "Shop.Web", "http://localhost:7411");
+        File.WriteAllText(
+            Path.Combine(_repo, RepoConfig.FileName),
+            """
+            {
+              "hosts": {
+                "api": { "project": "src/Shop.Api", "ef": { "context": "ShopDbContext", "migrationsProject": "src/Shop.Data", "guard": { "database": "ShopDev", "requireFile": "data/ShopDev.mdf" } } },
+                "web": { "project": "src/Shop.Web" }
+              }
+            }
+            """);
+        _temp.Write(Path.Combine("shop", "data", "ShopDev.mdf"), "");
+    }
+
+    private async Task<int> RunAsync(params string[] args)
+    {
+        IAnsiConsole console = AnsiConsole.Create(new AnsiConsoleSettings {
+            Ansi = AnsiSupport.No,
+            ColorSystem = ColorSystemSupport.NoColors,
+            Interactive = InteractionSupport.No,
+            Out = new AnsiConsoleOutput(_screen),
+        });
+        console.Profile.Width = 500;
+        return await CliApp.RunAsync(
+            args,
+            () => new HostWorkspace(_paths, new FakeProcessInspector(), new FakePortInspector(), _runner, new FakeProcessKiller(), _repo),
+            console,
+            new StringWriter());
+    }
+
+    private void InfoSays(string database) =>
+        _runner.Answer = _ => new CommandResult(
+            0,
+            $$"""
+            Build started...
+            Build succeeded.
+            { "providerName": "Microsoft.EntityFrameworkCore.SqlServer", "databaseName": "{{database}}", "dataSource": "localhost", "options": "None" }
+            """,
+            "");
+
+    [Fact]
+    public async Task Migrations_add_fills_in_the_projects_and_the_context()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("ef", "api", "migrations", "add", "AddOrders", "--", "--output-dir", "Migrations"));
+
+        string call = Assert.Single(_runner.Calls);
+        Assert.Contains("ef migrations add AddOrders --output-dir Migrations --startup-project", call);
+        Assert.Contains(Path.Combine("src", "Shop.Data"), call);
+        Assert.EndsWith("--context ShopDbContext", call);
+    }
+
+    [Fact]
+    public async Task Update_runs_when_the_context_points_at_the_named_database()
+    {
+        InfoSays("shopdev");
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("ef", "api", "update"));
+
+        Assert.Equal(2, _runner.Calls.Count);
+        Assert.Contains("ef dbcontext info --json", _runner.Calls[0]);
+        Assert.Contains("ef database update", _runner.Calls[1]);
+    }
+
+    [Fact]
+    public async Task Update_is_refused_for_any_other_database()
+    {
+        InfoSays("ShopProd");
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("ef", "api", "update"));
+
+        Assert.Single(_runner.Calls);   // the question was asked; the update never ran
+        Assert.Contains("allows only 'ShopDev'", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Update_is_refused_when_the_database_cannot_be_read_or_its_file_is_missing()
+    {
+        _runner.Answer = _ => new CommandResult(0, "Build succeeded.", "");
+        Assert.Equal(ExitCodes.Refused, await RunAsync("ef", "api", "update"));
+
+        File.Delete(Path.Combine(_repo, "data", "ShopDev.mdf"));
+        _runner.Calls.Clear();
+        Assert.Equal(ExitCodes.Refused, await RunAsync("ef", "api", "update"));
+        Assert.Empty(_runner.Calls);
+        Assert.Contains("does not let an update create a database", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Update_is_refused_for_a_host_that_names_no_database()
+    {
+        Assert.Equal(ExitCodes.Refused, await RunAsync("ef", "web", "update"));
+
+        Assert.Empty(_runner.Calls);
+        Assert.Contains("\"guard\"", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_dry_run_shows_the_command_and_runs_nothing()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("ef", "api", "update", "--dry-run"));
+
+        Assert.Empty(_runner.Calls);
+        Assert.Contains("Would run: dotnet ef database update", _screen.ToString());
+    }
+
+    public void Dispose() => _temp.Dispose();
+}

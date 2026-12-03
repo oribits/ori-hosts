@@ -1,0 +1,18 @@
+- name: Getting started
+  href: getting-started.md
+- name: Commands
+  href: commands.md
+- name: Repository config
+  href: repository-config.md
+- name: User config
+  href: user-config.md
+- name: Dashboard
+  href: dashboard.md
+- name: Protected hosts
+  href: protected-hosts.md
+- name: Entity Framework Core
+  href: entity-framework.md
+- name: How it works
+  href: how-it-works.md
+- name: Troubleshooting
+  href: troubleshooting.md

@@ -1,0 +1,374 @@
+using System.Diagnostics;
+using OriHosts.Catalog;
+using OriHosts.Config;
+using OriHosts.Discovery;
+using OriHosts.Guards.Orchard;
+using OriHosts.Io;
+using OriHosts.Launch;
+using OriHosts.Net;
+using OriHosts.Platform;
+using OriHosts.Ports;
+using OriHosts.State;
+
+namespace OriHosts.Lifecycle;
+
+/// <summary>A start, stop or clean the tool will not do: the host is protected, a port is taken, a guard said no.</summary>
+public sealed class HostRefusedException : Exception
+{
+    public HostRefusedException(string message) : base(message) { }
+}
+
+public sealed record StartOptions
+{
+    public string? LaunchProfile { get; init; }
+    /// <summary>Null means whatever the host's orihosts.json says (else no watch).</summary>
+    public bool? Watch { get; init; }
+    public bool NoBuild { get; init; }
+    public bool Open { get; init; }
+    public bool Force { get; init; }
+}
+
+/// <summary>What a start would do: run a plan, or nothing because the host is already running.</summary>
+public sealed record StartPreparation(LaunchPlan? Plan, IReadOnlyList<RunningHost> AlreadyRunning, bool Protected, bool ExpectsPort);
+
+public sealed record Launched(LaunchPlan Plan, int SupervisorPid, DateTime Since, bool ExpectsPort);
+
+public enum StartupOutcome
+{
+    /// <summary>It answers HTTP.</summary>
+    Up,
+
+    /// <summary>Its process runs; it has no address to ask.</summary>
+    Running,
+
+    /// <summary>It ended before it started.</summary>
+    Failed,
+
+    /// <summary>Time ran out; it keeps going.</summary>
+    StillStarting,
+}
+
+public sealed record StartupResult(StartupOutcome Outcome, RunningHost? Host, string Phase, TimeSpan Elapsed);
+
+/// <summary>How this tool is run again as a supervisor: the program, and the arguments that come before its own.</summary>
+public sealed record SelfCommand(string File, IReadOnlyList<string> Arguments);
+
+/// <summary>Starts and stops hosts.</summary>
+public sealed class HostLifecycle
+{
+    public const string SupervisorCommandName = "__run";
+
+    private readonly HostWorkspace _workspace;
+    private readonly IDetachedSpawner _spawner;
+    private readonly SelfCommand _self;
+
+    public HostLifecycle(HostWorkspace workspace, IDetachedSpawner spawner, SelfCommand self)
+    {
+        _workspace = workspace;
+        _spawner = spawner;
+        _self = self;
+    }
+
+    /// <summary>
+    /// Works out what starting a name means and checks it may go ahead. Changes nothing, so a dry run can stop here.
+    /// </summary>
+    public StartPreparation Prepare(string name, StartOptions options)
+    {
+        ProtectedHostConfig? guard = _workspace.FindProtectedByName(name);
+        return guard is null ? Prepare(_workspace.ResolveEntry(name), options) : PrepareProtected(guard, options);
+    }
+
+    /// <summary>
+    /// The same for a project already found. What the command line says wins over the host's orihosts.json, which
+    /// wins over the first launch profile.
+    /// </summary>
+    public StartPreparation Prepare(CatalogEntry entry, StartOptions options)
+    {
+        HostSettings? settings = entry.Settings;
+        string? profileName = options.LaunchProfile ?? settings?.Profile;
+        bool watch = options.Watch ?? settings?.Watch ?? false;
+        LaunchProfile? profile = profileName is null ?
+            entry.Profiles.FirstOrDefault() :
+            entry.Profiles.FirstOrDefault(p => string.Equals(p.Name, profileName, StringComparison.OrdinalIgnoreCase)) ??
+            throw new HostNotFoundException(
+                $"{entry.Name} has no launch profile '{profileName}'. It has: {string.Join(", ", entry.Profiles.Select(p => p.Name))}.");
+        bool expectsPort = settings?.ProcessHealth != true;
+        DiscoveryInput snapshot = _workspace.TakeSnapshot();
+        IReadOnlyList<int> wanted = UrlPorts.PortsOf(profile?.Urls ?? []);
+        var same = _workspace.Discovery.Discover(snapshot)
+            .Where(h => h.Kind == HostKind.Dev && h.Entry is not null && PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
+            .Where(h => wanted.Count == 0 || h.Ports.Any(wanted.Contains))
+            .ToList();
+        if (same.Count > 0) {
+            return new StartPreparation(null, same, Protected: false, expectsPort && wanted.Count > 0);
+        }
+
+        // A project inside a protected folder is protected, whatever name it was started by.
+        ProtectedHostConfig? containing = _workspace.Config.Protected.FirstOrDefault(p =>
+            !string.IsNullOrWhiteSpace(p.Path) && PathUtil.IsSameOrUnder(entry.ProjectDir, p.Path!));
+        if (containing is not null && !options.Force) {
+            throw new HostRefusedException(
+                $"{entry.Name} is inside protected {containing.Name}: add --force to start it anyway. {containing.Note}".TrimEnd());
+        }
+
+        EnsurePortsFree(snapshot, wanted);
+
+        var arguments = new List<string>(watch ? ["watch", "--non-interactive", "run"] : ["run"]) { "--project", entry.ProjectFile };
+        if (profile is not null) {
+            arguments.AddRange(["--launch-profile", profile.Name]);
+        }
+
+        if (options.NoBuild) {
+            arguments.Add("--no-build");
+        }
+
+        Dictionary<string, string> environment = EnvironmentInterpolation.Resolve(
+            settings?.Env ?? new Dictionary<string, string>(),
+            entry.Name,
+            _workspace.EnvironmentVariable);
+        if (!options.Open) {
+            environment["DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER"] = "1";
+        }
+
+        LaunchPlan plan = NewPlan(entry.Name, DotnetLocator.Find(), arguments, entry.ProjectDir, environment) with {
+            Project = entry.ProjectFile,
+            Profile = profile?.Name,
+            Watch = watch,
+        };
+        return new StartPreparation(plan, [], containing is not null, expectsPort && wanted.Count > 0);
+    }
+
+    private StartPreparation PrepareProtected(ProtectedHostConfig guard, StartOptions options)
+    {
+        // A protected host starts from its recipe in the config (start.exe in its folder, start.env). --force lifts
+        // the protection, never the guards: a copy pointed at the wrong data must not serve.
+        if (!options.Force) {
+            throw new HostRefusedException($"{guard.Name} is protected: add --force to start it anyway. {guard.Note}".TrimEnd());
+        }
+
+        if (guard.Start is null || string.IsNullOrWhiteSpace(guard.Start.Exe) || string.IsNullOrWhiteSpace(guard.Path)) {
+            throw new HostRefusedException($"{guard.Name} has no start recipe in the config (path and start.exe). {guard.Note}".TrimEnd());
+        }
+
+        DiscoveryInput snapshot = _workspace.TakeSnapshot();
+        var running = _workspace.Discovery.Discover(snapshot).Where(h => h.Guard == guard).ToList();
+        if (running.Count > 0) {
+            return new StartPreparation(null, running, Protected: true, guard.Ports.Count > 0);
+        }
+
+        string exe = Path.Combine(guard.Path, guard.Start.Exe);
+        if (!File.Exists(exe)) {
+            throw new HostRefusedException($"{exe} is missing.");
+        }
+
+        foreach (GuardConfig? check in guard.Guards.Where(g => g.Type == UserConfigLoader.OrchardTenantsGuard)) {
+            IReadOnlyList<DatabaseInfo> tenants = OrchardTenantReader.Read(guard.Path);
+            if (tenants.Count == 0 || tenants.Any(t => !string.Equals(t.Database, check.Database, StringComparison.OrdinalIgnoreCase))) {
+                string found = tenants.Count > 0 ?
+                    string.Join(", ", tenants.Select(t => t.Database).Distinct(StringComparer.OrdinalIgnoreCase)) :
+                    "nothing (the settings are missing, so it would install itself afresh)";
+                throw new HostRefusedException(
+                    $"Not started: {guard.Name}'s tenants must be on {check.Database}, and they are on {found}.");
+            }
+        }
+
+        EnsurePortsFree(snapshot, guard.Ports);
+        LaunchPlan plan = NewPlan(guard.Name, exe, [], guard.Path, guard.Start.Env);
+        return new StartPreparation(plan, [], Protected: true, guard.Ports.Count > 0);
+    }
+
+    private LaunchPlan NewPlan(
+        string name,
+        string file,
+        IReadOnlyList<string> arguments,
+        string directory,
+        IReadOnlyDictionary<string, string> environment)
+    {
+        string id = RunStateStore.IdFor(name);
+        return new LaunchPlan {
+            Id = id,
+            Name = name,
+            File = file,
+            Arguments = arguments,
+            WorkingDirectory = directory,
+            Environment = environment,
+            Log = Path.Combine(_workspace.Paths.LogDir, id + ".log"),
+            ErrorLog = Path.Combine(_workspace.Paths.LogDir, id + ".err.log"),
+            StateDirectory = _workspace.Paths.StateDir,
+            GraceSeconds = _workspace.Config.Stop.GraceSec,
+        };
+    }
+
+    /// <summary>The one place that refuses a start because a port is taken.</summary>
+    private static void EnsurePortsFree(DiscoveryInput snapshot, IEnumerable<int> ports)
+    {
+        foreach (int port in ports) {
+            if (PortAllocator.Holder(snapshot.Listeners, port) is { } holder) {
+                string name = snapshot.Processes.TryGetValue(holder.Pid, out ProcessInfo? process) ?
+                    $" ({Path.GetFileNameWithoutExtension(process.Name)})" :
+                    "";
+                throw new HostRefusedException($"Port {port} is taken by pid {holder.Pid}{name}. 'orihosts port {port}' says more.");
+            }
+        }
+    }
+
+    /// <summary>Starts the plan under a supervisor of its own and returns at once.</summary>
+    public Launched Launch(StartPreparation preparation)
+    {
+        LaunchPlan plan = preparation.Plan ?? throw new InvalidOperationException("Nothing to launch: the host is already running.");
+        Prune();
+        Directory.CreateDirectory(_workspace.Paths.LogDir);
+        foreach (string? log in new[] { plan.Log, plan.ErrorLog }.Where(File.Exists)) {
+            try {
+                File.Move(log, LogNames.Previous(log), overwrite: true);
+            }
+            catch (IOException) {
+                // Still held by a reader; the new run appends to it.
+            }
+        }
+
+        string planFile = LaunchPlanFile.Write(plan);
+        DateTime since = DateTime.Now.AddSeconds(-1);
+        bool userEnvironment = !string.Equals(_workspace.Config.Start.Environment, "inherit", StringComparison.OrdinalIgnoreCase);
+        int pid = _spawner.Spawn(_self.File, [.. _self.Arguments, SupervisorCommandName, planFile], plan.WorkingDirectory, userEnvironment);
+        return new Launched(plan, pid, since, preparation.ExpectsPort);
+    }
+
+    /// <summary>
+    /// Waits until a .NET process started from the plan's folder answers HTTP (or simply runs, when it has no address);
+    /// or its supervisor ends with no app; or time runs out.
+    /// </summary>
+    public async Task<StartupResult> WaitAsync(
+        Launched launched,
+        TimeSpan limit,
+        Action<string, bool>? onPhase = null,
+        CancellationToken cancellation = default)
+    {
+        var clock = Stopwatch.StartNew();
+        string phase = "";
+        string directory = launched.Plan.WorkingDirectory;
+        while (true) {
+            RunningHost? app = _workspace.Discovery.Discover(_workspace.TakeSnapshot())
+                .FirstOrDefault(h => PathUtil.IsUnder(h.App, directory) && h.Started >= launched.Since);
+            if (app is null && !_workspace.Killer.IsRunning(launched.SupervisorPid)) {
+                return new StartupResult(StartupOutcome.Failed, null, phase, clock.Elapsed);
+            }
+
+            string now = app is null ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
+            onPhase?.Invoke(now, now != phase);
+            phase = now;
+
+            if (app is not null && app.Ports.Count > 0) {
+                await _workspace.Probe.CheckAsync([app], TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
+                if (app.Status is HostStatus.Up or HostStatus.Error) {
+                    return new StartupResult(StartupOutcome.Up, app, phase, clock.Elapsed);
+                }
+
+                if (app.Status == HostStatus.Running) {
+                    return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
+                }
+            }
+            else if (app is not null && !launched.ExpectsPort && DateTime.Now - app.Started > TimeSpan.FromSeconds(2)) {
+                // A worker: nothing to ask, so running for a moment without falling over is as good as it gets.
+                return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
+            }
+
+            if (clock.Elapsed > limit) {
+                return new StartupResult(StartupOutcome.StillStarting, app, phase, clock.Elapsed);
+            }
+
+            await Task.Delay(1500, cancellation).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Stops a host. One this tool started gets Ctrl+C and time to finish; anything else, or with
+    /// <paramref name="now"/>, is ended at once with the dotnet run or watch above it. True when it is gone.
+    /// </summary>
+    public async Task<bool> StopAsync(RunningHost host, bool now = false, CancellationToken cancellation = default)
+    {
+        IReadOnlyDictionary<int, ProcessInfo> processes = _workspace.Processes.Snapshot();
+        RunState? state = _workspace.States.All().FirstOrDefault(s =>
+            !s.Exited &&
+            s.Pipe is not null &&
+            _workspace.Killer.IsRunning(s.SupervisorPid) &&
+            IsDescendant(host.Pid, s.SupervisorPid, processes));
+
+        if (state is not null && !now && await Supervisor.RequestStopAsync(state.Pipe!, TimeSpan.FromSeconds(3)).ConfigureAwait(false)) {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(_workspace.Config.Stop.GraceSec + 8);
+            while (DateTime.UtcNow < deadline &&
+                (_workspace.Killer.IsRunning(host.Pid) || _workspace.Killer.IsRunning(state.SupervisorPid))) {
+                await Task.Delay(200, cancellation).ConfigureAwait(false);
+            }
+
+            if (!_workspace.Killer.IsRunning(host.Pid)) {
+                Prune();   // a host stopped on request leaves no record; one that ended by itself keeps its exit code
+                return true;
+            }
+        }
+
+        var wait = TimeSpan.FromSeconds(10);
+        if (state is not null) {
+            _workspace.Killer.KillTree(state.SupervisorPid, wait);
+        }
+
+        if (host.Launcher.Pid is { } launcher) {
+            _workspace.Killer.KillTree(launcher, wait);
+        }
+
+        bool gone = _workspace.Killer.KillTree(host.Pid, wait);
+        Prune();
+        return gone;
+    }
+
+    private static bool IsDescendant(int pid, int ancestor, IReadOnlyDictionary<int, ProcessInfo> processes)
+    {
+        int current = pid;
+        for (int depth = 0; depth < 8 && processes.TryGetValue(current, out ProcessInfo? process); depth++) {
+            if (process.ParentPid == ancestor) {
+                return true;
+            }
+
+            current = process.ParentPid;
+        }
+
+        return false;
+    }
+
+    /// <summary>Removes the records of hosts whose supervisor is gone. Returns how many.</summary>
+    public int Prune()
+    {
+        int removed = 0;
+        foreach (RunState? state in _workspace.States.All().Where(s => s.Exited || !_workspace.Killer.IsRunning(s.SupervisorPid))) {
+            _workspace.States.Delete(state.Id);
+            try {
+                File.Delete(Path.Combine(_workspace.Paths.StateDir, state.Id + ".plan"));
+            }
+            catch (IOException) {
+            }
+
+            removed++;
+        }
+
+        return removed;
+    }
+}
+
+/// <summary>Finds the dotnet program to run projects with.</summary>
+public static class DotnetLocator
+{
+    public static string Find()
+    {
+        string name = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        var candidates = new List<string?> { Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") };
+        if (Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } root) {
+            candidates.Add(Path.Combine(root, name));
+        }
+
+        candidates.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(dir => Path.Combine(dir.Trim('"'), name)));
+
+        return candidates.FirstOrDefault(c => !string.IsNullOrEmpty(c) && File.Exists(c)) ?? name;
+    }
+}

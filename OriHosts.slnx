@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Sample.Web/Sample.Web.csproj" />
+    <Project Path="samples/Sample.Worker/Sample.Worker.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/OriHosts.Core/OriHosts.Core.csproj" />
+    <Project Path="src/OriHosts/OriHosts.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OriHosts.Core.Tests/OriHosts.Core.Tests.csproj" />
+    <Project Path="tests/OriHosts.IntegrationTests/OriHosts.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

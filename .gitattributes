@@ -1,0 +1,5 @@
+# Text is kept with LF in the repository and checked out with CRLF, as .editorconfig writes it. Without this, a file
+# written with LF differs from what a checkout gives, and git lists it as changed.
+* text=auto eol=crlf
+
+*.sh text eol=lf

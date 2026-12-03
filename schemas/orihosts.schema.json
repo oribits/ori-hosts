@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "orihosts.json",
+  "description": "The hosts of one repository for orihosts: how each starts, what it needs first, and how to tell it is healthy.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The JSON schema for this file, for completion and checking in the editor.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "description": "The format version of this file. Always 1.",
+      "type": "integer"
+    },
+    "defaults": {
+      "description": "Settings every host in this file starts from; a host's own settings win.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "env": {
+          "description": "Environment variables for every host. A value may use ${NAME} to take a variable from the environment orihosts runs in.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "health": {
+          "description": "How to tell a host is healthy, unless the host says otherwise.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "type": {
+              "description": "\"http\" (the default): the host is healthy when it answers a request. \"process\": it is healthy while its process runs; use this for workers that listen on no port.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "The path to request, such as /health. Default: /",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeoutMs": {
+              "description": "Milliseconds to wait for the answer. Default: health.timeoutMs in the user config.",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "hosts": {
+      "description": "The hosts, by a short name of your choosing (letters, digits, '.', '_' and '-').",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "description": "The project file, or the folder holding it, relative to this file.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "The launch profile to start with. Default: the first profile in launchSettings.json that runs the project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "watch": {
+            "description": "Start with 'dotnet watch' so the host rebuilds when its files change.",
+            "type": "boolean"
+          },
+          "env": {
+            "description": "Environment variables for this host, added to the defaults. A value may use ${NAME} to take a variable from the environment orihosts runs in; keep secrets out of this file that way.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "health": {
+            "description": "How to tell this host is healthy.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "type": {
+                "description": "\"http\" (the default): the host is healthy when it answers a request. \"process\": it is healthy while its process runs; use this for workers that listen on no port.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The path to request, such as /health. Default: /",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timeoutMs": {
+                "description": "Milliseconds to wait for the answer. Default: health.timeoutMs in the user config.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "dependsOn": {
+            "description": "Hosts in this file that must be up before this one starts.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ef": {
+            "description": "Entity Framework Core settings for 'orihosts ef'.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "context": {
+                "description": "The DbContext class to use when the project has several.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "migrationsProject": {
+                "description": "The project that holds the migrations, relative to this file, when it is not the host's own project.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "guard": {
+                "description": "Checks that must pass before 'orihosts ef <host> update' touches a database.",
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "database": {
+                    "description": "The only database name the update may run against.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "requireFile": {
+                    "description": "A file that must already exist, such as the database's .mdf: orihosts never lets an update create a database by accident.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "groups": {
+      "description": "Named sets of hosts to start or stop together with 'orihosts up <group>' and 'orihosts down <group>'.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

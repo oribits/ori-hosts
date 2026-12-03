@@ -1,0 +1,396 @@
+using System.CommandLine;
+using System.Diagnostics;
+using System.Globalization;
+using OriHosts.Catalog;
+using OriHosts.Discovery;
+using OriHosts.Launch;
+using OriHosts.Lifecycle;
+using OriHosts.Logs;
+using OriHosts.Net;
+using OriHosts.Security;
+using Spectre.Console;
+
+namespace OriHosts.Cli;
+
+/// <summary>The commands that change what runs: start, stop, restart, killall; and logs.</summary>
+public static class LifecycleCommands
+{
+    private static readonly Option<bool> DryRun = new("--dry-run") { Description = "Say what would happen and change nothing." };
+    private static readonly Option<bool> Force = new("--force") { Description = "Also act on protected hosts." };
+
+    public static void AddTo(RootCommand root, CliContext context)
+    {
+        root.Subcommands.Add(Run());
+        root.Subcommands.Add(Start(context));
+        root.Subcommands.Add(Stop(context));
+        root.Subcommands.Add(Restart(context));
+        root.Subcommands.Add(KillAll(context));
+        root.Subcommands.Add(Logs(context));
+    }
+
+    /// <summary>The supervisor: this tool run again, hidden, to own one host. Not for people to call.</summary>
+    private static Command Run()
+    {
+        var plan = new Argument<string>("plan");
+        var command = new Command(HostLifecycle.SupervisorCommandName) { plan };
+        command.Hidden = true;
+        command.SetAction((parse, _) => new Supervisor(LaunchPlanFile.Read(parse.GetValue(plan)!)).RunAsync());
+        return command;
+    }
+
+    private static Command Start(CliContext context)
+    {
+        var name = new Argument<string>("name") { Description = "A catalog project, a project path, or (with --force) a protected host." };
+        var profile = new Option<string?>("--launch-profile") { Description = "The launch profile to use (default: the first)." };
+        var watch = new Option<bool>("--watch") { Description = "Run with dotnet watch." };
+        var noBuild = new Option<bool>("--no-build") { Description = "Skip the build." };
+        var noWait = new Option<bool>("--no-wait") { Description = "Return at once, without waiting for it to answer." };
+        var open = new Option<bool>("--open") { Description = "Open it in the browser when it answers." };
+        var timeout = new Option<int?>("--timeout") {
+            Description = "Seconds to wait for it to answer (default: start.timeoutSec in the config).",
+        };
+        var command = new Command("start", "Start a project hidden, with its output in a log, and wait until it answers.")
+        {
+            name, profile, watch, noBuild, noWait, open, timeout, Force, DryRun,
+        };
+        command.SetAction((parse, cancellation) => context.RunAsync(() => StartAsync(
+            context,
+            parse.GetValue(name)!,
+            new StartOptions {
+                LaunchProfile = parse.GetValue(profile),
+                Watch = parse.GetValue(watch) ? true : null,
+                NoBuild = parse.GetValue(noBuild),
+                Open = parse.GetValue(open),
+                Force = parse.GetValue(Force),
+            },
+            parse.GetValue(noWait),
+            parse.GetValue(timeout),
+            parse.GetValue(DryRun),
+            cancellation)));
+        return command;
+    }
+
+    internal static Task<int> StartAsync(
+        CliContext context,
+        string name,
+        StartOptions options,
+        bool noWait,
+        int? timeout,
+        bool dryRun,
+        CancellationToken cancellation) =>
+        StartAsync(context, context.Lifecycle.Prepare(name, options), options, noWait, timeout, dryRun, cancellation);
+
+    internal static async Task<int> StartAsync(
+        CliContext context,
+        StartPreparation preparation,
+        StartOptions options,
+        bool noWait,
+        int? timeout,
+        bool dryRun,
+        CancellationToken cancellation)
+    {
+        IAnsiConsole console = context.Console;
+        if (preparation.Plan is not { } plan) {
+            IReadOnlyList<RunningHost> running = preparation.AlreadyRunning;
+            context.Warn(
+                $"{running[0].Name} is already running (pid {string.Join(", ", running.Select(h => h.Pid))}) " +
+                $"at {string.Join(", ", running.Select(h => h.Url ?? string.Join(",", h.Ports)))}.");
+            return ExitCodes.Ok;
+        }
+
+        string what = plan.Profile is null ? plan.Name : $"{plan.Name} ({plan.Profile})";
+        if (dryRun) {
+            console.MarkupLineInterpolated($"Would start {what}: [grey]{plan.Display}[/]");
+            return ExitCodes.Ok;
+        }
+
+        Launched launched = context.Lifecycle.Launch(preparation);
+        if (preparation.Protected) {
+            console.MarkupLineInterpolated($"[magenta]Starting protected {what} (--force).[/] Output: {plan.Log}");
+        }
+        else {
+            console.MarkupLineInterpolated($"Starting {what} with dotnet {(plan.Watch ? "watch" : "run")}. Output: {plan.Log}");
+        }
+
+        if (noWait) {
+            return ExitCodes.Ok;
+        }
+
+        int limit = timeout ?? context.Workspace.Config.Start.TimeoutSec;
+        StartupResult result = await context.Lifecycle.WaitAsync(
+            launched,
+            TimeSpan.FromSeconds(limit),
+            (phase, changed) => console.Markup(changed ? $"  [grey]{phase}…[/]" : "[grey].[/]"),
+            cancellation);
+        console.WriteLine();
+
+        switch (result.Outcome) {
+            case StartupOutcome.Up:
+                RunningHost host = result.Host!;
+                console.MarkupLineInterpolated(
+                    $"[green]{plan.Name} is up at {host.Url} ({host.Health?.Code}) after {Render.Span(result.Elapsed)}.[/]");
+                if (options.Open && UrlPorts.IsLoopback(host.Url)) {
+                    Process.Start(new ProcessStartInfo(host.Url!) { UseShellExecute = true })?.Dispose();
+                }
+
+                return ExitCodes.Ok;
+
+            case StartupOutcome.Running:
+                string elapsed = Render.Span(result.Elapsed);
+                console.MarkupLineInterpolated(
+                    $"[green]{plan.Name} is running (pid {result.Host!.Pid}) after {elapsed}.[/] It listens on no port.");
+                return ExitCodes.Ok;
+
+            case StartupOutcome.Failed:
+                foreach (string line in LogTailer.Tail(plan.Log, 15)) {
+                    context.Output.WriteLine(Redactor.Redact(line).Value);
+                }
+
+                throw new CliException(
+                    $"{plan.Name} stopped after {Render.Span(result.Elapsed)} without starting. " +
+                    $"The whole output is in {plan.Log}.");
+
+            default:
+                context.Warn(
+                    $"{plan.Name} is still {result.Phase} after {limit} s; it keeps going. " +
+                    $"'orihosts logs {plan.Name} --follow' shows its output.");
+                return ExitCodes.StillStarting;
+        }
+    }
+
+    private static Command Stop(CliContext context)
+    {
+        var name = new Argument<string?>("name") { Description = "A host name or a pid.", Arity = ArgumentArity.ZeroOrOne };
+        var id = new Option<int?>("--id") { Description = "The host with this pid." };
+        var port = new Option<int?>("--port") { Description = "The host listening on this port." };
+        var all = new Option<bool>("--all") { Description = "Stop every host the name matches; also look beyond the roots." };
+        var now = new Option<bool>("--now") { Description = "End it at once, without asking it to finish first." };
+        var command = new Command(
+            "stop",
+            "Stop a running host, with the dotnet run or watch that started it.") { name, id, port, all, now, Force, DryRun };
+        command.Aliases.Add("kill");
+        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
+            string? wanted = parse.GetValue(name);
+            int? pid = parse.GetValue(id);
+            int? onPort = parse.GetValue(port);
+            if (string.IsNullOrEmpty(wanted) && pid is null && onPort is null) {
+                throw new CliException("Say which host: a name, a pid, --id <pid> or --port <port>.", ExitCodes.Usage);
+            }
+
+            if (pid is null && int.TryParse(wanted, NumberStyles.None, CultureInfo.InvariantCulture, out int typedPid)) {
+                pid = typedPid;
+                wanted = null;
+            }
+
+            bool everything = parse.GetValue(all);
+            IReadOnlyList<RunningHost> hosts =
+                await context.Workspace.RunningAsync(all: everything, health: false, cancellation: cancellation);
+            IReadOnlyList<RunningHost> found = pid is not null ? [.. hosts.Where(h => h.Pid == pid)] :
+                onPort is not null ? [.. hosts.Where(h => h.Ports.Contains(onPort.Value))] :
+                context.Workspace.SelectRunning(hosts, wanted!);
+            if (found.Count == 0) {
+                context.Warn(
+                    $"No running host matches {(pid is not null ? $"pid {pid}" : onPort is not null ? $"port {onPort}" : $"'{wanted}'")}.");
+                return ExitCodes.Ok;
+            }
+
+            var names = found.Select(h => h.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (names.Count > 1 && !everything) {
+                throw new CliException(
+                    $"'{wanted}' matches several hosts: {string.Join(", ", names)}. " +
+                    "Be more specific, or add --all to stop them all.",
+                    ExitCodes.Usage);
+            }
+
+            return await StopHostsAsync(context, found, parse.GetValue(Force), parse.GetValue(now), parse.GetValue(DryRun), cancellation);
+        }));
+        return command;
+    }
+
+    internal static async Task<int> StopHostsAsync(
+        CliContext context,
+        IEnumerable<RunningHost> hosts,
+        bool force,
+        bool now,
+        bool dryRun,
+        CancellationToken cancellation)
+    {
+        int exit = ExitCodes.Ok;
+        foreach (RunningHost host in hosts) {
+            if (host.Protected && !force) {
+                context.Warn($"{host.Name} (pid {host.Pid}) is protected: add --force to stop it anyway. {host.Guard!.Note}".TrimEnd());
+                exit = ExitCodes.Refused;
+                continue;
+            }
+
+            string what = $"{host.Name} (pid {host.Pid}" +
+                $"{(host.Launcher.Pid is { } launcher ? $", started by {host.Launcher.Kind} {launcher}" : "")})";
+            if (dryRun) {
+                context.Console.MarkupLineInterpolated($"Would stop {what}.");
+            }
+            else if (await context.Lifecycle.StopAsync(host, now, cancellation)) {
+                context.Console.MarkupLineInterpolated($"[green]Stopped {what}.[/]");
+            }
+            else {
+                context.Warn($"{what} is still running.");
+                exit = ExitCodes.Failed;
+            }
+        }
+
+        return exit;
+    }
+
+    private static Command Restart(CliContext context)
+    {
+        var name = new Argument<string>("name") { Description = "The host to restart." };
+        var noBuild = new Option<bool>("--no-build") { Description = "Skip the build." };
+        var open = new Option<bool>("--open") { Description = "Open it in the browser when it answers." };
+        var command = new Command(
+            "restart",
+            "Stop a host and start it again with the same profile (and watch, if it had it).") { name, noBuild, open, Force, DryRun };
+        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
+            string wanted = parse.GetValue(name)!;
+            bool force = parse.GetValue(Force);
+            bool dryRun = parse.GetValue(DryRun);
+            var options = new StartOptions { NoBuild = parse.GetValue(noBuild), Open = parse.GetValue(open), Force = force };
+            IReadOnlyList<RunningHost> found = await context.Workspace.RunningAsync(wanted, health: false, cancellation: cancellation);
+            if (found.Count > 1) {
+                throw new CliException(
+                    $"'{wanted}' matches several hosts: {string.Join(", ", found.Select(h => h.Name))}. Be more specific.",
+                    ExitCodes.Usage);
+            }
+
+            if (found.Count == 0) {
+                context.Console.MarkupLineInterpolated($"{wanted} is not running; starting it.");
+                return await StartAsync(context, wanted, options, noWait: false, timeout: null, dryRun, cancellation);
+            }
+
+            RunningHost host = found[0];
+            string target;
+            if (host.Protected) {
+                if (!force) {
+                    throw new HostRefusedException(
+                        $"{host.Name} is protected: add --force to restart it anyway. {host.Guard!.Note}".TrimEnd());
+                }
+
+                target = host.Name;
+            }
+            else if (host.Kind != HostKind.Dev || host.Entry is null) {
+                throw new CliException(
+                    $"{host.Name} is a {Render.KindName(host.Kind)} host: " +
+                    "it was not started from a catalog project, so its recipe is unknown. " +
+                    "Stop it and start it the way it was started.");
+            }
+            else {
+                // By name when the catalog knows it; by path when it was started from outside the roots.
+                CatalogEntry entry = host.Entry;
+                target = context.Workspace.Entries.Any(e => string.Equals(e.Name, entry.Name, StringComparison.OrdinalIgnoreCase)) ?
+                    entry.Name :
+                    entry.ProjectFile;
+                options = options with { LaunchProfile = host.Profile, Watch = host.Launcher.Kind == Launcher.DotnetWatch };
+            }
+
+            if (dryRun) {
+                context.Console.MarkupLineInterpolated($"Would restart {host.Name} (pid {host.Pid}).");
+                return ExitCodes.Ok;
+            }
+
+            if (!await context.Lifecycle.StopAsync(host, cancellation: cancellation)) {
+                throw new CliException($"{host.Name} (pid {host.Pid}) is still running.");
+            }
+
+            context.Console.MarkupLineInterpolated($"Stopped {host.Name} (pid {host.Pid}).");
+            return await StartAsync(context, target, options, noWait: false, timeout: null, dryRun: false, cancellation);
+        }));
+        return command;
+    }
+
+    private static Command KillAll(CliContext context)
+    {
+        var all = new Option<bool>("--all") { Description = "Every .NET app that listens, not only those under the roots." };
+        var yes = new Option<bool>("--yes") { Description = "Do not ask first." };
+        var now = new Option<bool>("--now") { Description = "End them at once, without asking them to finish first." };
+        var command = new Command(
+            "killall",
+            "Stop every running host, but the protected ones unless --force.") { all, yes, now, Force, DryRun };
+        command.Aliases.Add("kill-all");
+        command.Aliases.Add("stopall");
+        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
+            bool force = parse.GetValue(Force);
+            bool dryRun = parse.GetValue(DryRun);
+            IReadOnlyList<RunningHost> hosts =
+                await context.Workspace.RunningAsync(all: parse.GetValue(all), health: false, cancellation: cancellation);
+            foreach (RunningHost? kept in hosts.Where(h => h.Protected && !force)) {
+                context.Console.MarkupLineInterpolated(
+                    $"[magenta]Keeping {kept.Name} (pid {kept.Pid}): protected (--force stops it too).[/]");
+            }
+
+            var targets = hosts.Where(h => !h.Protected || force).ToList();
+            if (targets.Count == 0) {
+                context.Console.MarkupLine("No host to stop.");
+                return ExitCodes.Ok;
+            }
+
+            context.Console.Write(Render.HostTable(targets, DateTime.Now));
+            if (!dryRun && !parse.GetValue(yes)) {
+                if (!context.Console.Profile.Capabilities.Interactive) {
+                    throw new CliException("Nobody to ask: add --yes to stop these hosts.", ExitCodes.Usage);
+                }
+
+                if (!await context.Console.ConfirmAsync($"Stop these {targets.Count} hosts?", defaultValue: false, cancellation)) {
+                    return ExitCodes.Ok;
+                }
+            }
+
+            return await StopHostsAsync(context, targets, force, parse.GetValue(now), dryRun, cancellation);
+        }));
+        return command;
+    }
+
+    private static Command Logs(CliContext context)
+    {
+        var name = new Argument<string>("name") { Description = "The host whose output to show." };
+        var tail = new Option<int>("--tail") { Description = "How many lines from the end.", DefaultValueFactory = _ => 40 };
+        var follow = new Option<bool>("--follow") { Description = "Keep reading as it grows; Ctrl+C ends." };
+        var app = new Option<bool>("--app") { Description = "The app's own newest log file, not the captured output." };
+        var errors = new Option<bool>("--errors") { Description = "Only what the host wrote to its error stream." };
+        var raw = new Option<bool>("--raw") { Description = "Show lines as written, without masking what looks like a secret." };
+        follow.Aliases.Add("-f");
+        var command = new Command(
+            "logs",
+            "Show a host's output: what start captured, or else the app's own newest log.") { name, tail, follow, app, errors, raw };
+        command.Aliases.Add("log");
+        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
+            string wanted = parse.GetValue(name)!;
+            HostWorkspace workspace = context.Workspace;
+            RunningHost? running =
+                (await workspace.RunningAsync(wanted, all: true, health: false, cancellation: cancellation)).FirstOrDefault();
+            CatalogEntry? entry = running?.Entry ?? workspace.FindEntries(wanted).FirstOrDefault();
+            IReadOnlyList<LogFile> files = new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? wanted, entry, running);
+            LogFile? file = parse.GetValue(errors) ? files.FirstOrDefault(f => f.Source == LogSource.CapturedErrors) :
+                parse.GetValue(app) ? files.FirstOrDefault(f => f.Source == LogSource.App) :
+                files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault();
+            if (file is null) {
+                throw new CliException(
+                    $"No log found for '{wanted}'. 'orihosts start' captures one; an Orchard app also writes App_Data/logs.");
+            }
+
+            context.Console.MarkupLineInterpolated($"[grey]{file.Path}[/]");
+            Func<string, string> show = parse.GetValue(raw) ? (Func<string, string>)(line => line) : line => Redactor.Redact(line).Value;
+            if (!parse.GetValue(follow)) {
+                foreach (string line in LogTailer.Tail(file.Path, parse.GetValue(tail))) {
+                    context.Output.WriteLine(show(line));
+                }
+
+                return ExitCodes.Ok;
+            }
+
+            await foreach (string line in LogTailer.FollowAsync(file.Path, parse.GetValue(tail), cancellation)) {
+                context.Output.WriteLine(show(line));
+            }
+
+            return ExitCodes.Ok;
+        }));
+        return command;
+    }
+}

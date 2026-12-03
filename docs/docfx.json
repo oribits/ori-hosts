@@ -1,0 +1,30 @@
+{
+  "build": {
+    "content": [
+      {
+        "files": [ "**/*.md", "**/toc.yml" ],
+        "exclude": [ "_site/**", "obj/**" ]
+      }
+    ],
+    "resource": [
+      {
+        "files": [ "images/**" ]
+      }
+    ],
+    "output": "_site",
+    "template": [ "default", "modern" ],
+    "globalMetadata": {
+      "_appName": "orihosts",
+      "_appTitle": "orihosts",
+      "_appLogoPath": "images/logo.svg",
+      "_appFaviconPath": "images/logo.svg",
+      "_appFooter": "orihosts, by OriBits",
+      "_enableSearch": true,
+      "_disableContribution": true,
+      "_disableBreadcrumb": true
+    },
+    "sitemap": {
+      "baseUrl": "https://oribits.github.io/ori-devhosts/"
+    }
+  }
+}

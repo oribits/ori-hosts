@@ -1,0 +1,22 @@
+{
+  "$schema": "../schemas/orihosts.schema.json",
+  "version": 1,
+  "defaults": {
+    "env": { "DOTNET_ENVIRONMENT": "Development" }
+  },
+  "hosts": {
+    "web": {
+      "project": "Sample.Web/Sample.Web.csproj",
+      "env": { "Sample__Greeting": "hello from orihosts.json" },
+      "health": { "path": "/", "timeoutMs": 3000 },
+      "dependsOn": [ "worker" ]
+    },
+    "worker": {
+      "project": "Sample.Worker/Sample.Worker.csproj",
+      "health": { "type": "process" }
+    }
+  },
+  "groups": {
+    "background": [ "worker" ]
+  }
+}

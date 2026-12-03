@@ -1,0 +1,13 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>OriHosts</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OriHosts.Core.Tests" />
+    <InternalsVisibleTo Include="OriHosts.IntegrationTests" />
+  </ItemGroup>
+
+</Project>

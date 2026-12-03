@@ -1,0 +1,290 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
+using OriHosts.Platform.Windows;
+using OriHosts.State;
+
+namespace OriHosts.Launch;
+
+/// <summary>
+/// Owns one host for as long as it runs: starts it, writes its output to the log, records its state, and when
+/// asked to stop gives it Ctrl+C and time to finish before ending it.
+/// </summary>
+public sealed class Supervisor
+{
+    public const string StopRequest = "stop";
+    public const string PingRequest = "ping";
+    private const long MaxLogBytes = 20 * 1024 * 1024;
+
+    private readonly LaunchPlan _plan;
+    private readonly RunStateStore _states;
+    private readonly TaskCompletionSource _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly DateTimeOffset _started = DateTimeOffset.Now;
+
+    public Supervisor(LaunchPlan plan)
+    {
+        _plan = plan;
+        _states = new RunStateStore(plan.StateDirectory);
+    }
+
+    public static string PipeNameFor(string id, int supervisorPid) => $"orihosts-{id}-{supervisorPid}";
+
+    public async Task<int> RunAsync()
+    {
+        // The Ctrl+C sent to the host arrives here too: this process must outlive it to record how the host ended.
+        Console.CancelKeyPress += (_, e) => e.Cancel = true;
+
+        using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes);
+        var start = new ProcessStartInfo(_plan.File) {
+            WorkingDirectory = _plan.WorkingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (string argument in _plan.Arguments) {
+            start.ArgumentList.Add(argument);
+        }
+
+        foreach ((string? name, string? value) in _plan.Environment) {
+            start.Environment[name] = value;
+        }
+
+        using var child = new Process { StartInfo = start, EnableRaisingEvents = true };
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        child.Exited += (_, _) => exited.TrySetResult();
+        child.OutputDataReceived += (_, e) => log.Write(e.Data, error: false);
+        child.ErrorDataReceived += (_, e) => log.Write(e.Data, error: true);
+
+        try {
+            child.Start();
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) {
+            log.Write($"orihosts: could not start {_plan.File}: {e.Message}", error: true);
+            Save(0, exited: true, exitCode: -1);
+            return 1;
+        }
+
+        using KillOnCloseJob? job = OperatingSystem.IsWindows() ? KillOnCloseJob.TryAttach(child) : null;
+        child.BeginOutputReadLine();
+        child.BeginErrorReadLine();
+
+        string pipe = PipeNameFor(_plan.Id, Environment.ProcessId);
+        Save(child.Id, exited: false, exitCode: null, pipe);
+        using var listening = new CancellationTokenSource();
+        Task listener = ListenAsync(pipe, listening.Token);
+
+        await Task.WhenAny(exited.Task, _stopRequested.Task).ConfigureAwait(false);
+        if (!exited.Task.IsCompleted) {
+            await StopChildAsync(child, exited.Task).ConfigureAwait(false);
+        }
+
+        // Build servers started under the host may hold its output open for ever: wait a moment, not for the end.
+        await Task.Delay(300).ConfigureAwait(false);
+        int exitCode = child.HasExited ? child.ExitCode : -1;
+        Save(child.Id, exited: true, exitCode);
+        await listening.CancelAsync().ConfigureAwait(false);
+        await listener.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return exitCode;
+    }
+
+    private async Task StopChildAsync(Process child, Task exited)
+    {
+        var grace = TimeSpan.FromSeconds(Math.Max(0, _plan.GraceSeconds));
+        if (OperatingSystem.IsWindows() && grace > TimeSpan.Zero) {
+            // Everything on this hidden console gets what a terminal's Ctrl+C would give it.
+            NativeMethods.GenerateConsoleCtrlEvent(NativeMethods.CtrlCEvent, 0);
+            await exited.WaitAsync(grace).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        if (!exited.IsCompleted) {
+            try {
+                child.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException) {
+                // Ended between the check and the kill.
+            }
+
+            await exited.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    private async Task ListenAsync(string pipeName, CancellationToken cancellation)
+    {
+        while (!cancellation.IsCancellationRequested) {
+            try {
+                var server = new NamedPipeServerStream(
+                    pipeName,
+                    PipeDirection.InOut,
+                    1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await using (server.ConfigureAwait(false)) {
+                    await server.WaitForConnectionAsync(cancellation).ConfigureAwait(false);
+                    using var reader = new StreamReader(server, Encoding.UTF8, false, 256, leaveOpen: true);
+                    var writer = new StreamWriter(server, new UTF8Encoding(false), 256, leaveOpen: true) { AutoFlush = true };
+                    await using (writer.ConfigureAwait(false)) {
+                        string? request = await reader.ReadLineAsync(cancellation).ConfigureAwait(false);
+                        if (request == StopRequest) {
+                            await writer.WriteLineAsync("stopping").ConfigureAwait(false);
+                            _stopRequested.TrySetResult();
+                        }
+                        else {
+                            await writer.WriteLineAsync(request == PingRequest ? "pong" : "unknown").ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) {
+                return;
+            }
+            catch (IOException) {
+                // A caller that hung up early; listen for the next.
+            }
+        }
+    }
+
+    private void Save(int childPid, bool exited, int? exitCode, string? pipe = null) =>
+        _states.Save(new RunState {
+            Id = _plan.Id,
+            Name = _plan.Name,
+            Project = _plan.Project,
+            WorkingDirectory = _plan.WorkingDirectory,
+            Profile = _plan.Profile,
+            Watch = _plan.Watch,
+            Log = _plan.Log,
+            ErrorLog = _plan.ErrorLog,
+            Started = _started,
+            SupervisorPid = Environment.ProcessId,
+            ChildPid = childPid,
+            Pipe = pipe,
+            Exited = exited,
+            ExitCode = exitCode,
+        });
+
+    /// <summary>Asks a running supervisor to stop its host. True when it answered.</summary>
+    public static async Task<bool> RequestStopAsync(string pipeName, TimeSpan timeout)
+    {
+        try {
+            var client = new NamedPipeClientStream(
+                ".",
+                pipeName,
+                PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            await using (client.ConfigureAwait(false)) {
+                using var limit = new CancellationTokenSource(timeout);
+                await client.ConnectAsync(limit.Token).ConfigureAwait(false);
+                var writer = new StreamWriter(client, new UTF8Encoding(false), 256, leaveOpen: true) { AutoFlush = true };
+                await using (writer.ConfigureAwait(false)) {
+                    using var reader = new StreamReader(client, Encoding.UTF8, false, 256, leaveOpen: true);
+                    await writer.WriteLineAsync(StopRequest).ConfigureAwait(false);
+                    return await reader.ReadLineAsync(limit.Token).ConfigureAwait(false) == "stopping";
+                }
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or IOException or TimeoutException or UnauthorizedAccessException) {
+            return false;
+        }
+    }
+
+    /// <summary>Writes the host's output: everything to the log, errors also to the error log, both capped in size.</summary>
+    private sealed class LogSink : IDisposable
+    {
+        private readonly Lock _gate = new();
+        private readonly string _logPath;
+        private readonly string _errorPath;
+        private readonly long _maxBytes;
+        private StreamWriter _log;
+        private StreamWriter _errors;
+
+        public LogSink(string logPath, string errorPath, long maxBytes)
+        {
+            _logPath = logPath;
+            _errorPath = errorPath;
+            _maxBytes = maxBytes;
+            Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+            _log = Open(logPath);
+            _errors = Open(errorPath);
+        }
+
+        public void Write(string? line, bool error)
+        {
+            if (line is null) {
+                return;
+            }
+
+            lock (_gate) {
+                _log = Append(_log, _logPath, line);
+                if (error) {
+                    _errors = Append(_errors, _errorPath, line);
+                }
+            }
+        }
+
+        private StreamWriter Append(StreamWriter writer, string path, string line)
+        {
+            if (writer.BaseStream.Length > _maxBytes) {
+                writer.Dispose();
+                File.Move(path, LogNames.Previous(path), overwrite: true);
+                writer = Open(path);
+            }
+
+            writer.WriteLine(line);
+            return writer;
+        }
+
+        private static StreamWriter Open(string path) =>
+            new(
+                new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete),
+                new UTF8Encoding(false)) { AutoFlush = true };
+
+        public void Dispose()
+        {
+            lock (_gate) {
+                _log.Dispose();
+                _errors.Dispose();
+            }
+        }
+    }
+
+    /// <summary>A job that ends every process in it when this supervisor ends, however it ends: no orphans.</summary>
+    [SupportedOSPlatform("windows")]
+    private sealed unsafe class KillOnCloseJob : IDisposable
+    {
+        private readonly nint _handle;
+
+        private KillOnCloseJob(nint handle) => _handle = handle;
+
+        public static KillOnCloseJob? TryAttach(Process process)
+        {
+            nint handle = NativeMethods.CreateJobObject(0, 0);
+            if (handle == 0) {
+                return null;
+            }
+
+            var limits = new NativeMethods.JobExtendedLimitInformation();
+            limits.BasicLimitInformation.LimitFlags = NativeMethods.JobObjectLimitKillOnJobClose;
+            uint size = (uint)sizeof(NativeMethods.JobExtendedLimitInformation);
+            if (!NativeMethods.SetInformationJobObject(handle, NativeMethods.JobObjectExtendedLimitInformation, &limits, size) ||
+                !NativeMethods.AssignProcessToJobObject(handle, process.Handle)) {
+                _ = Marshal.GetLastPInvokeError();
+                NativeMethods.CloseHandle(handle);
+                return null;
+            }
+
+            return new KillOnCloseJob(handle);
+        }
+
+        public void Dispose() => NativeMethods.CloseHandle(_handle);
+    }
+}
+
+public static class LogNames
+{
+    /// <summary>Where a log goes when a newer one takes its place: name.log becomes name.previous.log.</summary>
+    public static string Previous(string logPath) =>
+        logPath.EndsWith(".log", StringComparison.OrdinalIgnoreCase) ? logPath[..^4] + ".previous.log" : logPath + ".previous";
+}

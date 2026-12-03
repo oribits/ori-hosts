@@ -1,0 +1,3 @@
+# DocFX output and its intermediate files
+_site/
+obj/

@@ -1,0 +1,98 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace OriHosts.State;
+
+/// <summary>What the tool recorded about a host it started.</summary>
+public sealed record RunState
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+
+    /// <summary>The project file, or null for a protected host started from its executable.</summary>
+    public string? Project { get; init; }
+    public required string WorkingDirectory { get; init; }
+    public string? Profile { get; init; }
+    public bool Watch { get; init; }
+    public required string Log { get; init; }
+    public required string ErrorLog { get; init; }
+    public DateTimeOffset Started { get; init; }
+
+    /// <summary>The supervisor that owns the host's process and takes the stop request.</summary>
+    public int SupervisorPid { get; init; }
+    public int ChildPid { get; init; }
+    public string? Pipe { get; init; }
+    public bool Exited { get; init; }
+    public int? ExitCode { get; init; }
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+[JsonSerializable(typeof(RunState))]
+internal sealed partial class StateJsonContext : JsonSerializerContext;
+
+/// <summary>One small file per started host.</summary>
+public sealed partial class RunStateStore
+{
+    private readonly string _directory;
+
+    public RunStateStore(string directory) => _directory = directory;
+
+    [GeneratedRegex("""[\\/:*?"<>|@ ]""")]
+    private static partial Regex Unsafe();
+
+    /// <summary>A host name made safe for a file name.</summary>
+    public static string IdFor(string name) => Unsafe().Replace(name, "_");
+
+    public string FileFor(string id) => Path.Combine(_directory, id + ".json");
+
+    public IReadOnlyList<RunState> All()
+    {
+        if (!Directory.Exists(_directory)) {
+            return [];
+        }
+
+        var states = new List<RunState>();
+        foreach (string file in Directory.GetFiles(_directory, "*.json")) {
+            if (Read(file) is { } state) {
+                states.Add(state);
+            }
+        }
+
+        return states;
+    }
+
+    public RunState? Get(string id) => Read(FileFor(id));
+
+    public void Save(RunState state)
+    {
+        Directory.CreateDirectory(_directory);
+        string file = FileFor(state.Id);
+        string temp = file + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(state, StateJsonContext.Default.RunState));
+        File.Move(temp, file, overwrite: true);
+    }
+
+    public void Delete(string id)
+    {
+        try {
+            File.Delete(FileFor(id));
+        }
+        catch (IOException) {
+            // Being rewritten by its supervisor; the next prune takes it.
+        }
+    }
+
+    private static RunState? Read(string file)
+    {
+        try {
+            return File.Exists(file) ? JsonSerializer.Deserialize(File.ReadAllText(file), StateJsonContext.Default.RunState) : null;
+        }
+        catch (JsonException) {
+            return null;
+        }
+        catch (IOException) {
+            return null;
+        }
+    }
+}

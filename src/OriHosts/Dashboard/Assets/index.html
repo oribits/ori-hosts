@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>orihosts</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="#/hosts"><span class="mark" aria-hidden="true"></span>orihosts</a>
+    <nav id="nav" aria-label="Sections">
+      <a href="#/hosts">Hosts</a>
+      <a href="#/catalog">Catalog</a>
+      <a href="#/ports">Ports</a>
+      <a href="#/doctor">Doctor</a>
+      <a href="#/config">Config</a>
+    </nav>
+    <span id="live" class="live" role="status">connecting…</span>
+  </header>
+  <div id="toast" class="toast" role="alert" hidden></div>
+  <main id="main" tabindex="-1"></main>
+  <footer class="foot"><span id="version"></span> · this machine only</footer>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+.vs/
+
+# The old PowerShell module and its data stay out of the repository:
+# they hold real paths and project names from the owner's machine.
+legacy/
+hosts.json
+.cache/
+logs/
+
+# Local deny-list used by the fixture hygiene test
+tests/fixture-denylist.local.txt

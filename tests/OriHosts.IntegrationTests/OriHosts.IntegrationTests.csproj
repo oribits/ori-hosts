@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\OriHosts\OriHosts.csproj" />
+    <!-- Built first so the end-to-end tests have something to start. -->
+    <ProjectReference Include="..\..\samples\Sample.Web\Sample.Web.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\samples\Sample.Worker\Sample.Worker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The fakes and the temp folder are shared with the unit tests. -->
+    <Compile Include="..\OriHosts.Core.Tests\Fakes.cs" Link="Shared\Fakes.cs" />
+    <Compile Include="..\OriHosts.Core.Tests\TempFolder.cs" Link="Shared\TempFolder.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

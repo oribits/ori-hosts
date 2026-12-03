@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "orihosts user config",
+  "description": "orihosts settings for this machine: where to look for projects, what to protect, which ports to hand out.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The JSON schema for this file, for completion and checking in the editor.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "description": "The format version of this file. Always 1.",
+      "type": "integer"
+    },
+    "roots": {
+      "description": "The folders that hold your repositories. 'orihosts scan' looks for projects under them.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "skipDirs": {
+      "description": "Folder names the scan never enters.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ignore": {
+      "description": "Regular expressions: a process whose command line or program path matches one is not listed as a host.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ports": {
+      "description": "How 'orihosts newport' hands out blocks of ports.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The first port to hand out.",
+          "type": "integer"
+        },
+        "blockSize": {
+          "description": "How many ports each project gets.",
+          "type": "integer"
+        },
+        "httpOffset": {
+          "description": "Which port of a block is for http.",
+          "type": "integer"
+        },
+        "httpsOffset": {
+          "description": "Which port of a block is for https.",
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "health": {
+      "description": "How hosts are asked whether they are healthy.",
+      "type": "object",
+      "properties": {
+        "timeoutMs": {
+          "description": "Milliseconds to wait for a host's answer before calling it slow.",
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "start": {
+      "description": "How hosts are started.",
+      "type": "object",
+      "properties": {
+        "timeoutSec": {
+          "description": "Seconds 'orihosts start' waits for a host to answer.",
+          "type": "integer"
+        },
+        "environment": {
+          "description": "\"user\" (the default): a host starts with the signed-in user's environment. \"inherit\": with that of the terminal that started it.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "stop": {
+      "description": "How hosts are stopped.",
+      "type": "object",
+      "properties": {
+        "graceSec": {
+          "description": "Seconds a host gets to finish after being asked to stop, before it is ended.",
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "doctor": {
+      "description": "When 'orihosts doctor' speaks up.",
+      "type": "object",
+      "properties": {
+        "longRunningDays": {
+          "description": "A host up for this many days is pointed out.",
+          "type": "integer"
+        },
+        "buildServerMemoryMb": {
+          "description": "Build servers holding more memory than this, in MB, are pointed out.",
+          "type": "integer"
+        },
+        "catalogMaxAgeDays": {
+          "description": "A catalog older than this many days is pointed out.",
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "dashboard": {
+      "description": "The local web dashboard.",
+      "type": "object",
+      "properties": {
+        "port": {
+          "description": "The port the dashboard listens on, on this machine only.",
+          "type": "integer"
+        },
+        "allowForce": {
+          "description": "Whether the dashboard may stop and start protected hosts. Off unless you turn it on.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "protected": {
+      "description": "Hosts that are not stopped, started or cleaned without --force.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "The name to show and to type.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The folder the host runs from. Everything under it is protected, and the scan leaves it alone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ports": {
+            "description": "The ports it listens on; a process on one of them is this host.",
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "urls": {
+            "description": "Its addresses on this machine, to show and to check.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "start": {
+            "description": "How 'orihosts start <name> --force' starts it.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "exe": {
+                "description": "The program to run, inside the host's folder.",
+                "type": "string"
+              },
+              "env": {
+                "description": "Environment variables to start it with.",
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "guards": {
+            "description": "Checks that must pass before it starts. --force never lifts them.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "description": "The kind of check. \"orchard-tenants\": every Orchard Core tenant must be on the named database.",
+                  "type": "string"
+                },
+                "database": {
+                  "description": "The database name the check expects.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "note": {
+            "description": "A line shown whenever the tool refuses to touch it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "instances": {
+      "description": "Named copies of a project, recognised by the port they listen on.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "The name to show and to type.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project folder the copy runs from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ports": {
+            "description": "The ports that tell this copy apart.",
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "note": {
+            "description": "A line shown with the host.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

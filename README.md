@@ -1,0 +1,241 @@
+# orihosts
+
+A .NET tool that lists, starts, stops and inspects the .NET apps running on your machine. It works from the
+command line and from a local web dashboard.
+
+It needs no changes to your apps and no orchestrator project. It reads what is already there: solutions, project
+files, `launchSettings.json`, the process table and the listening ports. A repository can add an `orihosts.json` to
+declare its hosts, their order and their health checks.
+
+```
+orihosts                 running hosts, with health
+orihosts up              start this repository's hosts, dependencies first
+orihosts logs api -f     follow a host's output
+orihosts dashboard       the same in a browser
+```
+
+Full documentation: <https://oribits.github.io/ori-devhosts/>
+
+## Requirements
+
+- .NET SDK 10 or later.
+- Windows. Linux and macOS are not supported yet.
+
+## Install
+
+```
+dotnet tool install --global orihosts
+```
+
+Per repository, as a local tool:
+
+```
+dotnet new tool-manifest
+dotnet tool install orihosts
+dotnet orihosts
+```
+
+From source:
+
+```
+dotnet pack -c Release
+dotnet tool install --global orihosts --add-source ./artifacts
+```
+
+Before `dotnet tool update`, run `orihosts killall`. Each host the tool started runs under a supervisor process that
+keeps the tool's files open, and the update fails while one is alive.
+
+## First steps
+
+```
+orihosts init --global --root C:\Code      # write the user config; C:\Code holds your repositories
+orihosts scan                              # find the projects under the roots
+orihosts catalog                           # list what can be started
+orihosts start shop                        # start one and wait until it answers
+orihosts                                   # see it running
+```
+
+`orihosts migrate --from <hosts.json>` imports the config of the earlier PowerShell scripts. The old option
+spellings (`-Force`, `-WhatIf`, `-All`) are still accepted.
+
+## `orihosts.json`
+
+`orihosts init`, run in a repository, reads the solution with the .NET CLI, keeps the projects that run (no
+libraries, no tests) and writes this file at the repository root. It does not guess what it cannot read from the
+projects, such as which host depends on which: it prints those as notes and leaves them to you.
+
+```json
+{
+  "$schema": "./orihosts.schema.json",
+  "version": 1,
+  "defaults": { "env": { "DOTNET_ENVIRONMENT": "Development" } },
+  "hosts": {
+    "api": {
+      "project": "src/Shop.Api/Shop.Api.csproj",
+      "profile": "https",
+      "env": { "Shop__ApiKey": "${SHOP_API_KEY}" },
+      "health": { "path": "/health", "timeoutMs": 3000 },
+      "ef": { "context": "ShopDbContext", "guard": { "database": "ShopDev" } }
+    },
+    "web": { "project": "src/Shop.Web/Shop.Web.csproj", "watch": true, "dependsOn": [ "api" ] },
+    "worker": { "project": "src/Shop.Worker/Shop.Worker.csproj", "health": { "type": "process" } }
+  },
+  "groups": { "backend": [ "api", "worker" ] }
+}
+```
+
+- **Names.** Inside the repository a host goes by its key (`orihosts start api`). Elsewhere it is `<repo>/<key>`, or the
+  repository's name alone when the repository has one project.
+- **`env`.** `${NAME}` is replaced with your environment variable `NAME` when the host starts. If the variable is
+  not set, the start fails and names it.
+- **`health`.** The default is an HTTP GET on the host's address; any answer below 500 is healthy.
+  `"type": "process"` is for a host that listens on no port: it is healthy while its process runs.
+- **`dependsOn`.** `up` starts a host after the hosts it depends on are healthy. `down` stops in the reverse order.
+- **Strict.** An unknown key is an error. Machine-wide settings (`roots`, `protected`, `ports`, `dashboard`, …) are
+  refused in this file, so a cloned repository cannot change what your machine protects.
+- **Schema.** `init` writes `orihosts.schema.json` next to the file (`--no-schema` skips it). Visual Studio,
+  VS Code and Rider use it for completion and checking. `orihosts config validate` checks the file from the
+  command line.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `list` (`ls`, `ps`, `status`) | Running hosts: health, address, pid, uptime, memory. `--all` adds every other .NET app that listens on a port. `--json` for scripts. This is the default command. |
+| `info <name>` | One host or project: profiles, processes, build, repository, logs. `orihosts <name>` is the same. |
+| `catalog`, `scan` | The projects that can be started; search the roots for them again. |
+| `start <name>` | Start a project with no window, write its output to a log, wait until it answers. `--watch`, `--launch-profile`, `--no-build`, `--no-wait`, `--open`, `--timeout`, `--dry-run`. |
+| `stop <name>` (`kill`) | For a host orihosts started: send Ctrl+C, wait `stop.graceSec` (10 s), then end the process tree. Any other host, and any host with `--now`, is ended at once. `--id` and `--port` pick the host by pid or port. |
+| `restart <name>` | Stop, then start with the same profile and watch mode. |
+| `up [host\|group…]` | Start this repository's hosts in dependency order. No argument means all of them. |
+| `down [host\|group…]` | Stop them, dependants first. |
+| `build [host\|group…]` | `dotnet build` the projects behind them. |
+| `logs <name>` (`log`) | The last 40 lines of the captured output. `-f` follows, `--tail <n>`, `--errors`, `--app` for the app's own newest log file, `--raw` to show lines unmasked. |
+| `killall` | Stop every host except the protected ones. |
+| `port <n>` | Who listens on a port, and which projects claim it. |
+| `newport` (`free`) | The next free block of ports for a new project. |
+| `open <name> [path]` | Open a running host's address in the browser. |
+| `doctor` | Report unhealthy or long-running hosts, port clashes, stale state, invalid config files, heavy build servers, the HTTPS developer certificate. |
+| `tidy` | Shut down build servers and remove records of hosts that are gone. |
+| `clean <path>` | Delete the `bin` and `obj` folders of the projects under a folder. A running host's folder is skipped. A protected folder needs `--force`. |
+| `watch` | A live table of the running hosts. |
+| `dashboard` (`serve`) | The web dashboard. |
+| `ef <host> …` | `dotnet ef` for a host, guarded. See below. |
+| `init`, `migrate`, `config show\|validate\|schema\|path` | Write and inspect the config files. |
+| `completion <pwsh\|bash\|zsh>` | Print a tab-completion script for the shell. |
+
+`start`, `stop`, `restart`, `up`, `down`, `killall`, `tidy`, `clean`, `init`, `migrate` and `ef` take `--dry-run`: they print what they would do and do nothing.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done. |
+| 1 | Failed. |
+| 2 | Usage or config error. |
+| 3 | Refused: a protected host without `--force`, a guard, a port already taken, a file that already exists. |
+| 4 | The host was still starting when the wait ended. |
+
+## Dashboard
+
+```
+orihosts dashboard [--port 7390] [--no-open]
+```
+
+It shows the running hosts with live health, a host's details with its output streaming, the repositories with
+*up* and *down*, the catalog, the listening ports, the doctor's report and the config files. Hosts can be started,
+stopped and restarted from it. It runs until you press Ctrl+C; the hosts keep running.
+
+Access is limited to you:
+
+- It listens on `127.0.0.1` only and refuses any request whose `Host` header is not `localhost`, `127.0.0.1` or
+  `[::1]` on its own port.
+- The command prints a link with a random token, new on every run. Opening the link stores the token in a cookie
+  (HttpOnly, SameSite=Strict). Every request without that cookie gets 401.
+- A change must be a POST with the dashboard's own `Origin` and a custom header, which a page from another site
+  cannot send.
+- The page loads no file from the internet. The tool has no telemetry and no update check.
+- Protected hosts cannot be started or stopped from the dashboard unless the user config has
+  `"dashboard": { "allowForce": true }`.
+
+## Protected hosts
+
+A host listed under `protected` in the user config, for example a local copy of production, is not stopped,
+started, restarted or cleaned without `--force`. `killall` skips it and `scan` does not search its folder.
+
+A protected host can carry guards that are checked before it starts. `--force` does not lift a guard. The one guard
+type today is `orchard-tenants`: every tenant of an Orchard Core site must point at the named database.
+
+## Entity Framework Core
+
+```
+orihosts ef api migrations add AddOrders
+orihosts ef api migrations list
+orihosts ef api migrations remove
+orihosts ef api update
+orihosts ef api migrations add AddOrders -- --output-dir Data/Migrations
+```
+
+`orihosts ef` runs `dotnet ef` with `--startup-project`, `--project` and `--context` taken from `orihosts.json`.
+It needs `dotnet-ef` installed (`dotnet tool install --global dotnet-ef`). Options after `--` go to `dotnet ef`
+unchanged.
+
+`update` and `migrations remove` can change a database, so they are guarded:
+
+1. A host inside a protected folder is refused.
+2. A host without `ef.guard.database` is refused.
+3. If `ef.guard.requireFile` is set and that file does not exist, the command is refused. An update then cannot
+   create the database.
+4. orihosts runs `dotnet ef dbcontext info --json` and compares the database name it reports with
+   `ef.guard.database`. A different name, a failed call or an answer without a name is refused.
+
+orihosts never creates a database. With SQL Server LocalDB, name the files in the connection string so they are
+not created in LocalDB's default folder:
+
+```
+Server=(localdb)\MSSQLLocalDB;Database=ShopDev;AttachDbFilename=D:\Data\LocalDB\ShopDev.mdf;Trusted_Connection=True
+```
+
+```json
+"ef": { "context": "ShopDbContext", "guard": { "database": "ShopDev", "requireFile": "D:\\Data\\LocalDB\\ShopDev.mdf" } }
+```
+
+The guard checks which database a command targets. It does not check what a migration does: read it before you
+apply it.
+
+## Files
+
+| What | Windows |
+|---|---|
+| User config | `%APPDATA%\orihosts\config.json` |
+| State, logs, catalog cache | `%LOCALAPPDATA%\orihosts\` |
+| Repository config | `orihosts.json` at the repository root |
+
+Setting `ORIHOSTS_HOME` puts all user-level files under that folder. `orihosts config path` prints the paths in use.
+
+Command lines and log lines are shown with values that look like secrets masked. `logs --raw` shows them as
+written. `${VAR}` values resolved at start are kept in the host's plan file under the state folder until it stops.
+
+## How it works
+
+There is no background service. `list` reads the process table and the listening ports and matches them to
+projects, so it also sees hosts started from an IDE or a terminal. A host started by orihosts runs under its own
+supervisor process (the tool itself, without a window), which writes the log, records the pid and, on `stop`, sends
+Ctrl+C before it ends the process tree. A host started any other way is stopped by ending its process tree.
+
+## Developing
+
+```
+dotnet build
+dotnet test
+dotnet run --project src/OriHosts -- list
+```
+
+- `src/OriHosts.Core` holds the logic; `src/OriHosts` the command line and the dashboard; `samples/` two small
+  apps the end-to-end tests start and stop.
+- The build treats warnings as errors, formatting included (`.editorconfig`, Roslynator.Formatting.Analyzers).
+  `dotnet format` fixes most of it.
+- `schemas/` is generated. After changing the config classes, run
+  `orihosts config schema --out schemas/orihosts.schema.json` and
+  `orihosts config schema --user --out schemas/orihosts.user.schema.json`. A test fails until you do.
+- Fixtures, samples and docs use made-up names only. To check them against words that must never be committed,
+  list those words one per line in `tests/fixture-denylist.local.txt` (git-ignored).
+- The documentation site is in `docs/` (DocFX).

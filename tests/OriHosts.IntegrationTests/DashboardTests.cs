@@ -1,0 +1,236 @@
+using System.Net;
+using System.Text;
+using OriHosts.Config;
+using OriHosts.Core.Tests;
+using OriHosts.Dashboard;
+using OriHosts.Launch;
+using OriHosts.Lifecycle;
+
+namespace OriHosts.IntegrationTests;
+
+/// <summary>
+/// The dashboard served for real on a loopback port of its own, over a made-up machine: no real process is looked
+/// at or touched.
+/// </summary>
+#pragma warning disable CA1001 // xunit disposes through IAsyncLifetime.DisposeAsync
+public sealed class DashboardTests : IAsyncLifetime
+{
+    private readonly TempFolder _temp = new();
+    private readonly FakeProcessInspector _processes = new();
+    private readonly FakePortInspector _ports = new();
+    private readonly FakeProcessKiller _killer = new();
+    private readonly AppPaths _paths;
+    private readonly UserConfig _config;
+    private readonly HttpClient _client = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false, UseProxy = false });
+    private DashboardServer _server = null!;
+    private string _cookie = "";
+
+    public DashboardTests()
+    {
+        _paths = AppPaths.UnderHome(_temp.PathTo("home"));
+        _temp.CreateFolder(Path.Combine("code", "shop", ".git"));
+        _temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7811");
+        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
+        _temp.Write(Path.Combine("prod", "Shop.Web.runtimeconfig.json"), "{}");
+        _temp.Write(
+            Path.Combine("code", "shop", RepoConfig.FileName),
+            """{ "hosts": { "web": { "project": "Shop.Web.csproj", "env": { "Shop__ApiKey": "made-up-key-123" } } } }""");
+
+        _config = new UserConfig { Roots = [_temp.PathTo("code")] };
+        _config.Protected.Add(new ProtectedHostConfig { Name = "shop-prod", Path = _temp.PathTo("prod"), Note = "Hands off." });
+        UserConfigLoader.Save(_config, _paths.UserConfigFile);
+
+        Run(41, _temp.PathTo("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.exe"));
+        Run(42, _temp.PathTo("prod", "Shop.Web.exe"));
+    }
+
+    private void Run(int pid, string app)
+    {
+        _processes.Add(pid, app, Path.GetFileName(app));
+        _killer.Running.Add(pid);
+    }
+
+    public async Task InitializeAsync()
+    {
+        _server = new DashboardServer(
+            () => new HostWorkspace(_paths, _processes, _ports, new FakeCommandRunner(), _killer),
+            workspace => new HostLifecycle(workspace, new NoSpawner(), new SelfCommand("orihosts", [])),
+            port: 0);
+        await _server.StartAsync();
+
+        using HttpResponseMessage entry = await _client.GetAsync(_server.EntryLink);
+        Assert.Equal(HttpStatusCode.Redirect, entry.StatusCode);
+        string set = Assert.Single(entry.Headers.GetValues("Set-Cookie"));
+        Assert.Contains("httponly", set, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=strict", set, StringComparison.OrdinalIgnoreCase);
+        _cookie = set.Split(';')[0];
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _server.DisposeAsync();
+        _client.Dispose();
+        _temp.Dispose();
+    }
+
+    private HttpRequestMessage Request(
+        HttpMethod method,
+        string path,
+        bool cookie = true,
+        string? origin = "",
+        bool header = true,
+        string? body = null)
+    {
+        var request = new HttpRequestMessage(method, _server.Address + path);
+        if (cookie) {
+            request.Headers.Add("Cookie", _cookie);
+        }
+
+        if (method != HttpMethod.Get) {
+            if (origin is not null) {
+                request.Headers.Add("Origin", origin.Length == 0 ? _server.Address : origin);
+            }
+
+            if (header) {
+                request.Headers.Add(DashboardSecurity.ActionHeader, "1");
+            }
+
+            request.Content = new StringContent(body ?? "{}", Encoding.UTF8, "application/json");
+        }
+
+        return request;
+    }
+
+    private async Task<(HttpStatusCode Status, string Body)> SendAsync(HttpRequestMessage request)
+    {
+        using (request) {
+            using HttpResponseMessage response = await _client.SendAsync(request);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Nothing_is_served_without_the_cookie_from_the_entry_link()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(Request(HttpMethod.Get, "/", cookie: false))).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(Request(HttpMethod.Get, "/api/state", cookie: false))).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(Request(HttpMethod.Get, "/?token=0000", cookie: false))).Status);
+    }
+
+    [Fact]
+    public async Task A_request_that_names_another_machine_is_refused()
+    {
+        HttpRequestMessage request = Request(HttpMethod.Get, "/api/state");
+        request.Headers.Host = $"dashboard.example:{_server.Port}";
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(request)).Status);
+    }
+
+    [Fact]
+    public async Task The_page_is_served_with_a_policy_that_allows_only_its_own_files()
+    {
+        using HttpResponseMessage response = await _client.SendAsync(Request(HttpMethod.Get, "/"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.StartsWith("default-src 'self'", Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
+        string page = await response.Content.ReadAsStringAsync();
+        Assert.Contains("/app.js", page);
+        Assert.DoesNotContain("http://", page);    // nothing fetched from elsewhere
+        Assert.DoesNotContain("https://", page);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/app.js"))).Status);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/app.css"))).Status);
+    }
+
+    [Fact]
+    public async Task The_state_lists_hosts_projects_and_repositories()
+    {
+        (HttpStatusCode status, string? body) = await SendAsync(Request(HttpMethod.Get, "/api/state"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"name\":\"shop\"", body);
+        Assert.Contains("\"name\":\"shop-prod\"", body);
+        Assert.Contains("\"key\":\"web\"", body);
+        Assert.Contains("\"allowForce\":false", body);
+    }
+
+    [Fact]
+    public async Task Changes_need_a_post_from_the_dashboard_s_own_page()
+    {
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(Request(HttpMethod.Post, "/api/hosts/41/stop", header: false))).Status);
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await SendAsync(Request(HttpMethod.Post, "/api/hosts/41/stop", origin: "http://dashboard.example"))).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(Request(HttpMethod.Post, "/api/hosts/41/stop", origin: null))).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(Request(HttpMethod.Put, "/api/hosts/41/stop"))).Status);
+        Assert.Empty(_killer.Killed);
+
+        (HttpStatusCode status, string? body) = await SendAsync(Request(HttpMethod.Post, "/api/hosts/41/stop"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("Stopped shop", body);
+        Assert.Contains(41, _killer.Killed);
+    }
+
+    [Fact]
+    public async Task A_protected_host_is_left_alone_unless_the_user_config_allows_it()
+    {
+        (HttpStatusCode status, string? body) = await SendAsync(
+            Request(HttpMethod.Post, "/api/hosts/42/stop", body: """{ "force": true }"""));
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("allowForce", body);
+        Assert.Empty(_killer.Killed);
+
+        _config.Dashboard.AllowForce = true;
+        UserConfigLoader.Save(_config, _paths.UserConfigFile);
+
+        Assert.Equal(
+            HttpStatusCode.Conflict,
+            (await SendAsync(Request(HttpMethod.Post, "/api/hosts/42/stop"))).Status);   // allowed, but not asked for
+        Assert.Equal(
+            HttpStatusCode.OK,
+            (await SendAsync(Request(HttpMethod.Post, "/api/hosts/42/stop", body: """{ "force": true }"""))).Status);
+        Assert.Contains(42, _killer.Killed);
+    }
+
+    [Fact]
+    public async Task What_is_asked_for_and_not_there_is_an_answer_not_a_crash()
+    {
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(Request(HttpMethod.Post, "/api/hosts/999/stop"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(Request(HttpMethod.Post, "/api/hosts/start", body: "not json"))).Status);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await SendAsync(Request(HttpMethod.Post, "/api/hosts/start", body: """{ "name": "nothing-like-it" }"""))).Status);
+    }
+
+    [Fact]
+    public async Task The_config_page_masks_what_looks_like_a_secret()
+    {
+        (HttpStatusCode status, string? body) = await SendAsync(Request(HttpMethod.Get, "/api/config"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("Shop__ApiKey", body);
+        Assert.DoesNotContain("made-up-key-123", body);
+    }
+
+    [Fact]
+    public async Task The_other_pages_answer()
+    {
+        foreach (string? path in new[] {
+            "/api/version",
+            "/api/hosts",
+            "/api/hosts/41",
+            "/api/catalog",
+            "/api/ports",
+            "/api/doctor",
+            "/api/logs?name=shop",
+        }) {
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, path))).Status);
+        }
+    }
+
+    private sealed class NoSpawner : IDetachedSpawner
+    {
+        public int Spawn(string file, IReadOnlyList<string> arguments, string workingDirectory, bool userEnvironment) => 1;
+    }
+}

@@ -1,0 +1,141 @@
+# Troubleshooting
+
+## doctor
+
+Start with:
+
+```text
+orihosts doctor
+```
+
+It looks at every .NET app that listens, with its health, and reports in three sections. A problem makes the exit
+code `1`; warnings do not.
+
+| Section | Finding | Level | What to do |
+|---|---|---|---|
+| Hosts | How many hosts run and how many projects are in the catalog. | ok | |
+| Hosts | A protected host is not running. | problem | Start it: `orihosts start <name> --force`. |
+| Hosts | A protected host runs but does not answer as up. | warning | `orihosts logs <name>`. |
+| Hosts | A host answers with an error, slowly, or not at all. | warning | `orihosts logs <name>`. |
+| Hosts | A host listens on every network interface, not only `localhost`. | warning | Check its `applicationUrl`: other machines can reach it. |
+| Hosts | A host runs from a worktree. | warning | Stop it if you forgot it. |
+| Hosts | A host has been up for `doctor.longRunningDays` days (3) or more. | warning | Restart or stop it. |
+| Hosts | A `dotnet run` or `dotnet watch` has no running app under it. | warning | It is building, or was left behind. If left behind, end that process. |
+| Hosts | Records of hosts that are no longer running. | warning | `orihosts tidy`. |
+| Ports | Two projects claim the same port in their launch settings. | warning | Give one a new block: `orihosts newport`. |
+| Ports | A port a project claims is held by another process. | warning | `orihosts port <port>`. |
+| Tooling | Build servers hold more than `doctor.buildServerMemoryMb` MB (1500). | warning | `orihosts tidy`. |
+| Tooling | The HTTPS development certificate is missing, expired or not trusted. | problem | `dotnet dev-certs https --trust`. |
+| Tooling | Catalog projects no longer exist. | warning | `orihosts scan`. |
+| Tooling | The catalog is older than `doctor.catalogMaxAgeDays` days (7). | warning | `orihosts scan`. |
+| Tooling | An `orihosts.json` has a problem. | warning | `orihosts config validate` in that repository. |
+
+The certificate check runs `dotnet dev-certs https --check --trust`.
+
+## `dotnet tool update` fails because files are in use
+
+Each host `orihosts` started runs under a supervisor, and the supervisor is `orihosts` itself. Stop them, and close
+any running dashboard, before you update:
+
+```text
+orihosts killall
+dotnet tool update --global orihosts
+```
+
+For a local tool, use `dotnet tool update orihosts` in the repository instead.
+
+## A host does not appear in the catalog
+
+- Run `orihosts scan`. The catalog is saved and is not refreshed by itself.
+- Check that the project's folder is under one of your `roots` (`orihosts config show --user`).
+- The project's folder must hold `Properties\launchSettings.json` with at least one profile with
+  `"commandName": "Project"`.
+- The scan does not enter folders named in `skipDirs`, folders whose name starts with a dot, or protected paths.
+- A project without launch settings, such as a worker, can be added through the repository's `orihosts.json`.
+- You can always start a project by its path: `orihosts start C:\Code\shop\src\Shop.Api`.
+
+## A host does not appear in `orihosts list`
+
+Without `--all`, only apps under your roots, in a repository with an `orihosts.json`, started by `orihosts`, or
+protected are listed. `orihosts list --all` also shows every other .NET app that listens on a port. Check the
+`ignore` patterns in the user config too.
+
+## "Port ... is taken by pid ..."
+
+Something already listens on a port of the launch profile, so the start was refused (exit code `3`). Find out what:
+
+```text
+orihosts port 7401
+```
+
+Stop it, or give the project a new block of ports: `orihosts newport` prints one with the `applicationUrl` value to
+paste into `launchSettings.json`.
+
+## A start ends with exit code `4`
+
+The host was still starting when the wait ended (240 seconds by default). It keeps going. Follow its output:
+
+```text
+orihosts logs shop/api -f
+```
+
+A first build of a large solution can take longer than the wait: raise `start.timeoutSec` in the user config, or
+pass `--timeout`.
+
+## "... stopped ... without starting"
+
+The host ended before it answered. `start` prints the last 15 lines of its output and the path of the whole log.
+`orihosts logs <name> --errors` shows what it wrote to its error stream.
+
+## "... cannot start: ... needs ${NAME} ..., which is not set"
+
+An `env` value in `orihosts.json` refers to a variable that is not set in the environment you run `orihosts` from.
+Set it there and start again.
+
+## A variable reaches the terminal but not the host
+
+By default, hosts start with the signed-in user's environment, as a new terminal would get it, not with the
+environment of the terminal you started them from. Pass the variable through `env` in `orihosts.json` with
+`${NAME}`, or set `"start": { "environment": "inherit" }` in the user config.
+
+## "matches several hosts" or "matches several projects"
+
+A name is matched exactly, then as the start of a name, then anywhere in a name. Type more of it, or the full
+catalog name from `orihosts catalog`. `stop` and `down` take `--all` to act on every match.
+
+## `killall` in a script stops with "Nobody to ask"
+
+`killall` asks before it stops anything. In a script, add `--yes`.
+
+## `clean` could not delete a folder
+
+A build server may hold files in `bin` or `obj`. Run `orihosts tidy`, or `orihosts clean --shutdown-build-servers`.
+
+## The dashboard says the link is from an earlier run
+
+Each run of `orihosts dashboard` makes a new link. Use the one it printed last. If the command is no longer running,
+start it again.
+
+## The dashboard says it answers only as localhost
+
+Open it as `http://127.0.0.1:<port>` or `http://localhost:<port>`, as the printed link does. A name that points
+elsewhere is refused.
+
+## The dashboard does not start
+
+Its port (7390 by default) is taken. `orihosts port 7390` says by what. Pick another with `--port`, or set
+`dashboard.port` in the user config.
+
+## A config file is refused
+
+The message gives the file, the line and the column. A key the file does not know is an error. In `orihosts.json`,
+machine-wide keys such as `roots` or `protected` are errors: they belong in the user config. Check both files with:
+
+```text
+orihosts config validate
+```
+
+## Trying the tool apart from your own settings
+
+Set `ORIHOSTS_HOME` to an empty folder. The user config, records, logs and catalog cache then live there, and your
+own files are not touched.
