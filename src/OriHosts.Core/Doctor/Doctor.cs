@@ -71,6 +71,9 @@ public static class DoctorRunner
 
     internal static string Span(TimeSpan span) => Durations.Format(span);
 
+    /// <summary>"1 record", "2 records".</summary>
+    internal static string Count(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
+
     internal static string StatusText(RunningHost host) =>
         $"{host.Status switch {
             HostStatus.NoAnswer => "no answer",

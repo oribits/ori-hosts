@@ -266,7 +266,7 @@ public class DoctorTests
 
         Assert.Equal(Severity.Warning, Assert.Single(Run<CatalogFreshnessCheck>(Context(scannedAt: Now.AddDays(-8)))).Severity);
         IReadOnlyList<Finding> gone = Run<CatalogFreshnessCheck>(Context(catalog: [Make.Entry("vanished", @"C:\Code\vanished")]));
-        Assert.Contains("1 catalog projects are gone (vanished)", Assert.Single(gone).Message);
+        Assert.Contains("1 catalog project is gone (vanished)", Assert.Single(gone).Message);
     }
 
     [Fact]
@@ -281,7 +281,7 @@ public class DoctorTests
             SupervisorPid = 99,
         };
 
-        Assert.Contains("1 records", Assert.Single(Run<StaleStateCheck>(Context(states: [state]))).Message);
+        Assert.Contains("1 record of hosts", Assert.Single(Run<StaleStateCheck>(Context(states: [state]))).Message);
     }
 }
 

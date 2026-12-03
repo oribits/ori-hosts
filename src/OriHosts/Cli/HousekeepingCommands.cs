@@ -69,7 +69,8 @@ public static class HousekeepingCommands
             if (stale > 0) {
                 string verb = dryRun ? "Would remove" : "Removed";
                 int removed = dryRun ? stale : context.Lifecycle.Prune();
-                context.Console.MarkupLineInterpolated($"{verb} {removed} records of hosts that are no longer running.");
+                string records = Count(removed, "record", "records");
+                context.Console.MarkupLineInterpolated($"{verb} {records} of hosts that are no longer running.");
             }
 
             return Task.FromResult(ShutDownBuildServers(context, parse.GetValue(force), dryRun));
@@ -96,15 +97,18 @@ public static class HousekeepingCommands
         }
 
         long mb = servers.Sum(s => s.MemoryMb);
+        string named = Count(servers.Count, "build server", "build servers");
         if (dryRun) {
-            context.Console.MarkupLineInterpolated($"Would shut down {servers.Count} build servers, about {mb} MB.");
+            context.Console.MarkupLineInterpolated($"Would shut down {named}, about {mb} MB.");
             return ExitCodes.Ok;
         }
 
         BuildServers.Shutdown(workspace.Runner, workspace.Processes, workspace.Killer);
-        context.Console.MarkupLineInterpolated($"[green]Shut down {servers.Count} build servers, about {mb} MB.[/]");
+        context.Console.MarkupLineInterpolated($"[green]Shut down {named}, about {mb} MB.[/]");
         return ExitCodes.Ok;
     }
+
+    private static string Count(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
 
     private static Command Clean(CliContext context)
     {

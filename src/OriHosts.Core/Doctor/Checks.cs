@@ -16,7 +16,7 @@ internal sealed class SummaryCheck : ICheck
         int managed = context.Hosts.Count(h => context.ManagedPids?.Contains(h.Pid) ?? true);
         int others = context.Hosts.Count - managed;
         int count = context.Catalog.Entries.Count;
-        string beyond = others == 0 ? "" : $" {others} more outside the roots (see 'list --all').";
+        string beyond = others == 0 ? "" : $" {others} more outside the roots (see 'orihosts list --all').";
         yield return new Finding(
             Section.Hosts,
             Severity.Ok,
@@ -119,7 +119,7 @@ internal sealed class StaleStateCheck : ICheck
             yield return new Finding(
                 Section.Hosts,
                 Severity.Warning,
-                $"{stale} records of hosts that are no longer running: 'orihosts tidy' removes them.");
+                $"{DoctorRunner.Count(stale, "record", "records")} of hosts that are no longer running: 'orihosts tidy' removes {(stale == 1 ? "it" : "them")}.");
         }
     }
 }
@@ -194,7 +194,7 @@ internal sealed class BuildServerMemoryCheck : ICheck
 
         long mb = servers.Sum(s => s.MemoryMb);
         string kinds = string.Join(", ", servers.GroupBy(s => s.Kind).Select(g => $"{g.Count()} {g.Key}"));
-        string line = $"{servers.Count} build servers hold {mb} MB ({kinds}).";
+        string line = $"{DoctorRunner.Count(servers.Count, "build server holds", "build servers hold")} {mb} MB ({kinds}).";
         yield return mb > context.Config.Doctor.BuildServerMemoryMb ?
             new Finding(Section.Tooling, Severity.Warning, $"{line} 'orihosts tidy' shuts them down.") :
             new Finding(Section.Tooling, Severity.Ok, line);
@@ -229,7 +229,8 @@ internal sealed class CatalogFreshnessCheck : ICheck
             new Finding(
                 Section.Tooling,
                 Severity.Warning,
-                $"{gone.Count} catalog projects are gone ({string.Join(", ", gone)}): 'orihosts scan'.") :
+                $"{DoctorRunner.Count(gone.Count, "catalog project is", "catalog projects are")} gone ({string.Join(", ", gone)}): " +
+                $"'orihosts scan' forgets {(gone.Count == 1 ? "it" : "them")}.") :
             age.TotalDays > context.Config.Doctor.CatalogMaxAgeDays ?
                 new Finding(
                     Section.Tooling,
