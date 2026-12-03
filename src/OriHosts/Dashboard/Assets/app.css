@@ -1,39 +1,50 @@
-/* The orihosts dashboard. Light and dark come from one set of colors: light-dark() picks by the color scheme,
-   which follows the system unless theme.js set data-theme from the person's choice. */
+/* The orihosts dashboard, in the Ori Bits colors: a navy bar with gold marking where you are, blue for links and
+   the one solid action, neutral surfaces under it. Light and dark come from one set of colors: light-dark() picks
+   by the color scheme, which follows the system unless theme.js set data-theme from the person's choice. */
 
 :root {
   color-scheme: light dark;
 
-  --bg:        light-dark(#ffffff, #0d1211);
-  --surface:   light-dark(#f7f9f8, #151c1a);
-  --surface-2: light-dark(#eef2f0, #1c2522);
-  --raised:    light-dark(#ffffff, #1f2926);
-  --line:      light-dark(#dde4e1, #2a3532);
-  --line-2:    light-dark(#c9d3cf, #3a4743);
-  --text:      light-dark(#132019, #e6ece9);
-  --muted:     light-dark(#56645e, #9aaba4);
-  --link:      light-dark(#0f766e, #5eead4);
+  --bg:        light-dark(#ffffff, #0e1220);
+  --surface:   light-dark(#f5f7fb, #161c2c);
+  --surface-2: light-dark(#e9eef7, #1e2537);
+  --raised:    light-dark(#ffffff, #1b2234);
+  --line:      light-dark(#dde2ec, #283047);
+  --line-2:    light-dark(#c4ccdc, #39435f);
+  --text:      light-dark(#0a0e1f, #e8ecf5);
+  --muted:     light-dark(#56617f, #9ca8c6);
+  --link:      light-dark(#0f45bf, #8db4fa);
 
-  --accent:    light-dark(#0f766e, #14b8a6);
-  --accent-hover: light-dark(#115e59, #2dd4bf);
-  --on-accent: light-dark(#ffffff, #04201c);
-  --danger:    light-dark(#b91c1c, #dc2626);
-  --danger-hover: light-dark(#991b1b, #ef4444);
+  /* The navy bar is the same in both themes; gold sits only on it, or as deep gold where it is text. */
+  --navy:      light-dark(#0f1a3d, #0a0f22);
+  --navy-line: rgb(255 255 255 / .09);
+  --on-navy:   rgb(255 255 255 / .74);
+  --gold:      #e8bb4b;
+  --gold-deep: light-dark(#b8862b, #e0b45c);
+  --gold-text: light-dark(#7a5a14, #e8c46e);
+
+  /* Fills carry white text, so dark keeps them deep enough to hold it. */
+  --accent:    light-dark(#0f45bf, #2d6ad0);
+  --accent-hover: light-dark(#0a318c, #2556ae);
+  --on-accent: #ffffff;
+  --danger:    light-dark(#c0312f, #b83533);
+  --danger-hover: light-dark(#a8292a, #a32e2c);
   --on-danger: #ffffff;
 
-  --ok-bg:     light-dark(#dcfce7, rgb(34 197 94 / .16));
-  --ok-text:   light-dark(#166534, #86efac);
-  --warn-bg:   light-dark(#fef3c7, rgb(245 158 11 / .16));
-  --warn-text: light-dark(#92400e, #fcd34d);
-  --bad-bg:    light-dark(#fee2e2, rgb(239 68 68 / .18));
-  --bad-text:  light-dark(#991b1b, #fca5a5);
-  --none-bg:   light-dark(#eef2f0, #26302d);
-  --none-text: light-dark(#3f4b46, #c3cfca);
-  --guard-bg:  light-dark(#fae8ff, rgb(217 70 239 / .16));
-  --guard-text: light-dark(#86198f, #f0abfc);
+  /* A warning is amber, off the gold's hue, so a caution never reads as the brand. */
+  --ok-bg:     light-dark(rgb(30 140 60 / .1), rgb(94 194 124 / .13));
+  --ok-text:   light-dark(#17793d, #6fd394);
+  --warn-bg:   light-dark(rgb(154 90 0 / .1), rgb(232 178 92 / .13));
+  --warn-text: light-dark(#9a5a00, #edbd6e);
+  --bad-bg:    light-dark(rgb(192 49 47 / .09), rgb(240 113 111 / .14));
+  --bad-text:  light-dark(#b02c2a, #f58e8c);
+  --none-bg:   light-dark(#edf1f7, #262e44);
+  --none-text: light-dark(#3d4866, #c3cce2);
+  --guard-bg:  light-dark(#e8eefb, rgb(108 158 248 / .15));
+  --guard-text: light-dark(#0a318c, #a9c6fb);
 
-  --scrim:     light-dark(rgb(15 23 20 / .28), rgb(0 0 0 / .5));
-  --shadow:    0 12px 40px rgb(0 0 0 / .18);
+  --scrim:     light-dark(rgb(10 14 31 / .4), rgb(0 0 0 / .6));
+  --shadow:    0 1px 2px rgb(11 18 32 / .06), 0 14px 32px -12px rgb(11 18 32 / .3);
 
   --radius: 10px;
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
@@ -80,33 +91,36 @@ svg.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentCol
   gap: 20px;
   padding: 0 24px;
   height: 56px;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--line);
+  background: var(--navy);
+  border-bottom: 2px solid var(--gold);
+  color: var(--on-navy);
 }
+.bar :focus-visible { outline-color: var(--gold); }
 
-.brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 700; color: var(--text); letter-spacing: .01em; }
+.brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 700; color: #ffffff; letter-spacing: .01em; }
 .brand:hover { text-decoration: none; }
+.brand img { border-radius: 7px; box-shadow: 0 0 0 1px rgb(232 187 75 / .55); }
 
-nav { display: flex; gap: 2px; flex: 1; }
+nav { display: flex; gap: 2px; flex: 1; align-self: stretch; }
 nav a {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 11px;
-  border-radius: 7px;
-  color: var(--muted);
+  padding: 0 12px;
+  color: var(--on-navy);
   font-weight: 500;
 }
-nav a:hover { text-decoration: none; color: var(--text); background: var(--surface); }
-nav a[aria-current="page"] { color: var(--text); background: var(--surface-2); font-weight: 600; }
-nav a[aria-current="page"] svg { color: var(--accent); }
+nav a:hover { text-decoration: none; color: #ffffff; background: rgb(255 255 255 / .07); }
+nav a[aria-current="page"] { color: #ffffff; font-weight: 600; }
+nav a[aria-current="page"] svg { color: var(--gold); }
+nav a[aria-current="page"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--gold); }
 .count {
   min-width: 20px;
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--gold);
+  color: #0a0e1f;
   font-size: 11.5px;
   font-weight: 700;
   line-height: 18px;
@@ -114,13 +128,13 @@ nav a[aria-current="page"] svg { color: var(--accent); }
   font-variant-numeric: tabular-nums;
 }
 
-.live { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); }
-.live.on::before { background: var(--ok-text); box-shadow: 0 0 0 3px var(--ok-bg); }
-.live.off { color: var(--bad-text); }
-.live.off::before { background: var(--danger); box-shadow: 0 0 0 3px var(--bad-bg); }
+.live { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--on-navy); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: rgb(255 255 255 / .35); }
+.live.on::before { background: #58c47f; box-shadow: 0 0 0 3px rgb(88 196 127 / .25); }
+.live.off { color: #f58e8c; }
+.live.off::before { background: #f0716f; box-shadow: 0 0 0 3px rgb(240 113 111 / .25); }
 
-.theme { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.theme { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--navy-line); border-radius: 8px; background: rgb(255 255 255 / .05); }
 .theme button {
   display: inline-grid;
   place-items: center;
@@ -130,10 +144,10 @@ nav a[aria-current="page"] svg { color: var(--accent); }
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted);
+  color: var(--on-navy);
 }
-.theme button:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
-.theme button[aria-pressed="true"] { background: var(--raised); color: var(--accent); box-shadow: 0 0 0 1px var(--line); }
+.theme button:hover:not(:disabled) { color: #ffffff; border-color: transparent; background: rgb(255 255 255 / .09); }
+.theme button[aria-pressed="true"] { background: rgb(255 255 255 / .14); color: var(--gold); }
 .theme svg.icon { width: 16px; height: 16px; }
 
 /* ---- page -------------------------------------------------------------------------------------------------- */
@@ -315,7 +329,7 @@ pre.log {
   font: 12.5px/1.6 var(--mono);
   white-space: pre-wrap;
   word-break: break-word;
-  background: light-dark(#fbfcfc, #0f1514);
+  background: light-dark(#fbfcfe, #0b0f1c);
 }
 pre.code { margin: 0; padding: 16px 20px; font: 12.5px/1.6 var(--mono); overflow-x: auto; }
 
@@ -367,7 +381,7 @@ pre.code { margin: 0; padding: 16px 20px; font: 12.5px/1.6 var(--mono); overflow
 
 @media (max-width: 860px) {
   .bar { gap: 6px; padding: 0 10px; overflow-x: auto; }
-  nav a { padding: 7px 8px; }
+  nav a { padding: 0 8px; }
   .head > .actions { margin-bottom: 16px; }
   nav a span.text { display: none; }
   .live { font-size: 0; gap: 0; }
