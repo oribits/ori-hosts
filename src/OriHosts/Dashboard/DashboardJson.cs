@@ -40,7 +40,35 @@ public sealed record VersionJson(string Version);
 
 public sealed record ListenerJson(int Port, string Address, int Pid, string Process, string? Host, bool Exposed);
 
-public sealed record LogJson(string? File, IReadOnlyList<string> Lines);
+/// <summary>A host's log: the file shown, its last lines, and which kinds of log the host has (output, errors, app).</summary>
+public sealed record LogJson(string? File, IReadOnlyList<string> Lines, IReadOnlyList<string> Sources);
+
+/// <summary>A catalog project with what 'orihosts info' tells about it.</summary>
+public sealed record ProjectJson(
+    string Name,
+    string Project,
+    string Framework,
+    string Repo,
+    GitJson? Git,
+    IReadOnlyList<ProfileJson> Profiles,
+    IReadOnlyList<int> Ports,
+    IReadOnlyList<DatabaseJson> Databases,
+    IReadOnlyList<LogFileJson> Logs,
+    string? Key,
+    string? RepoFile,
+    IReadOnlyList<int> RunningPids,
+    bool Protected);
+
+public sealed record GitJson(string Branch, int Changes, string Last);
+
+public sealed record ProfileJson(string Name, IReadOnlyList<string> Urls, string? Environment);
+
+public sealed record DatabaseJson(string Tenant, string? Provider, string Database);
+
+public sealed record LogFileJson(string Path, string Source, DateTime LastWrite);
+
+/// <summary>A free block of ports for a new project, as 'orihosts newport' gives it.</summary>
+public sealed record PortBlockJson(int First, int Last, string HttpUrl, string HttpsUrl, string ApplicationUrl);
 
 public sealed record ConfigFileJson(string File, bool Exists, string? Text, IReadOnlyList<string> Problems);
 
@@ -53,6 +81,8 @@ public sealed record ErrorJson(string Error);
 public sealed record StartRequest(string? Name, string? Profile, bool? Watch, bool Force);
 
 public sealed record StopRequest(bool Now, bool Force);
+
+public sealed record StopAllRequest(bool Force);
 
 public sealed record RepoRequest(string? File, List<string>? Targets);
 
@@ -74,5 +104,8 @@ public sealed record RepoRequest(string? File, List<string>? Targets);
 [JsonSerializable(typeof(StartRequest))]
 [JsonSerializable(typeof(StopRequest))]
 [JsonSerializable(typeof(RepoRequest))]
+[JsonSerializable(typeof(StopAllRequest))]
+[JsonSerializable(typeof(ProjectJson))]
+[JsonSerializable(typeof(IReadOnlyList<PortBlockJson>))]
 [JsonSerializable(typeof(string))]
 internal sealed partial class DashboardJsonContext : JsonSerializerContext;

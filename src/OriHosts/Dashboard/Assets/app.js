@@ -6,10 +6,10 @@ const toast = document.getElementById('toast');
 const panel = document.getElementById('panel');
 
 let state = null;        // the latest picture from /api/events
-let filter = '';         // what is typed in the catalog search
+const filters = { hosts: '', catalog: '', ports: '' };   // what is typed in each page's search
 let leave = () => {};    // ends whatever the current page keeps open (a log stream)
 let toastTimer = 0;
-let focusFilter = false; // '/' was pressed on another page: focus the filter once the catalog is drawn
+let focusFilter = false; // '/' was pressed on a page without a search: focus the catalog's once it is drawn
 const busy = new Set();  // actions under way, by key, so a redraw keeps their buttons waiting
 
 // ---- icons ---------------------------------------------------------------------------------------------------
@@ -26,9 +26,12 @@ const ICONS = {
   empty: '<path d="M3 13h5l1.5 3h5l1.5-3h5"/><path d="M5.5 5h13L21 13v6H3v-6z"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',
+  offline: '<path d="M2 8.5a15 15 0 0 1 5-3M22 8.5A15 15 0 0 0 11 4.6M5.5 12.2a10 10 0 0 1 3.3-2M18.5 12.2a10 10 0 0 0-3-1.9M9 15.8a5 5 0 0 1 6 0M12 19.5h.01M3 3l18 18"/>',
+  alert: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  options: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
 };
 
 function icon(name) {
@@ -59,13 +62,32 @@ const dash = () => h('span', { class: 'dash', 'aria-label': 'none' }, '–');
 const badge = (text, tone, title) => h('span', { class: tone ? `badge ${tone}` : 'badge', title }, text);
 const upper = (text) => text ? text[0].toUpperCase() + text.slice(1) : text;
 
+/** Text with the commands it names ('orihosts tidy', 'dotnet …') set as code, so they stand out and copy cleanly. */
+function rich(text) {
+  return String(text).split(/'((?:orihosts|dotnet) [^']+)'/g).map((part, i) => i % 2 ? h('code', null, part) : part);
+}
+
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+
+/** A search box that keeps its text per page and its focus across redraws. */
+function search(page, placeholder, label) {
+  return h('input', {
+    id: 'filter', type: 'search', placeholder: `${placeholder} (press /)`, 'aria-label': label, value: filters[page],
+    title: 'Press / to search, Esc to clear',
+    oninput: (event) => { filters[page] = event.target.value; render(); },
+    onkeydown: (event) => { if (event.key === 'Escape') { filters[page] = ''; event.target.value = ''; render(); } },
+  });
+}
+
+const matches = (wanted, ...values) => !wanted || values.some((v) => v !== null && v !== undefined && String(v).toLowerCase().includes(wanted));
+
 function empty(iconName, title, sentence) {
-  return h('div', { class: 'panel' }, h('div', { class: 'empty' }, icon(iconName), h('strong', null, title), h('span', null, sentence)));
+  return h('div', { class: 'panel' }, h('div', { class: 'empty' }, icon(iconName), h('strong', null, title), h('span', null, typeof sentence === 'string' ? rich(sentence) : sentence)));
 }
 
 function say(message, isError = false) {
   toast.replaceChildren(
-    h('span', null, message),
+    h('span', null, rich(message)),
     h('button', { 'aria-label': 'Close', title: 'Close', onclick: () => { toast.hidden = true; } }, '×'));
   toast.className = isError ? 'toast error' : 'toast';
   toast.hidden = false;
@@ -73,16 +95,43 @@ function say(message, isError = false) {
   toastTimer = setTimeout(() => { toast.hidden = true; }, isError ? 10000 : 4500);
 }
 
+/** A failure the page can explain: what happened, in words, and what to do about it. */
+class Trouble extends Error {
+  constructor(kind, title, message) {
+    super(message);
+    this.kind = kind;
+    this.title = title;
+  }
+}
+
+const OFFLINE = () => new Trouble('offline', "Can't Reach orihosts",
+  "The dashboard stopped running, so this page can't load or change anything. Run 'orihosts dashboard' again and open the link it prints.");
+const SIGNED_OUT = () => new Trouble('signed-out', 'This Page Is Signed Out',
+  "Each run of the dashboard has its own sign-in link, and this page holds an older one. Open the link 'orihosts dashboard' printed.");
+
+/** fetch, with the two failures every call shares turned into words: the dashboard is gone, or this page is from an earlier run. */
+async function call(path, options) {
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw OFFLINE();
+  }
+  if (response.status === 401) throw SIGNED_OUT();
+  return response;
+}
+
 async function get(path) {
-  const response = await fetch(path, { headers: { Accept: 'application/json' } });
-  if (response.status === 401) throw new Error("This page's sign-in ended. Open the link 'orihosts dashboard' printed.");
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error ?? response.statusText);
+  const response = await call(path, { headers: { Accept: 'application/json' } });
+  const text = await response.text();
+  let body;
+  try { body = JSON.parse(text); } catch { body = { error: text || response.statusText }; }
+  if (!response.ok) throw new Trouble('refused', "Couldn't Load This Page", body.error ?? response.statusText);
   return body;
 }
 
 async function post(path, body = {}) {
-  const response = await fetch(path, {
+  const response = await call(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-OriHosts': '1' },
     body: JSON.stringify(body),
@@ -166,7 +215,7 @@ function hostBadges(host) {
 
 // ---- side panel: confirmations open here, never in a pop-up ----------------------------------------------------
 
-function ask({ title, text, verb, tone = 'primary' }) {
+function ask({ title, text, verb, tone = 'primary', body = null }) {
   return new Promise((resolve) => {
     const back = document.activeElement;
     const scrim = h('div', { class: 'scrim' });
@@ -182,10 +231,12 @@ function ask({ title, text, verb, tone = 'primary' }) {
     scrim.addEventListener('click', () => close(false));
     document.addEventListener('keydown', onKey);
     const yes = h('button', { class: tone, onclick: () => close(true) }, verb);
-    panel.replaceChildren(
+    panel.replaceChildren(...[
       h('h2', { id: 'panel-title' }, title),
-      h('p', null, text),
-      h('div', { class: 'actions' }, yes, h('button', { onclick: () => close(false) }, 'Cancel')));
+      text && h('p', null, text),
+      body,
+      h('div', { class: 'actions' }, yes, h('button', { onclick: () => close(false) }, 'Cancel')),
+    ].filter(Boolean));
     document.body.append(scrim);
     panel.hidden = false;
     yes.focus();
@@ -207,40 +258,72 @@ async function forceFor(name, isProtected, verb) {
 
 const LOCKED = 'Protected: the dashboard leaves it alone unless dashboard.allowForce is set in the user config.';
 
-function hostActions(host) {
+function hostActions(host, { endNow = false } = {}) {
   const locked = host.protected && !state?.allowForce;
-  const run = (verb, path, tone) => button({
+  const run = (verb, path, tone, { now = false, title } = {}) => button({
     key: `${verb}:${host.pid}`,
     label: verb,
     tone,
     disabled: locked,
-    title: locked ? LOCKED : `${verb} ${host.name}`,
+    title: locked ? LOCKED : title ?? `${verb} ${host.name}`,
     run: async () => {
-      const force = await forceFor(host.name, host.protected, verb);
+      const force = await forceFor(host.name, host.protected, now ? 'Stop' : verb);
       if (force === undefined || force === null) return;
-      act(`${verb}:${host.pid}`, () => post(path, { force }));
+      if (now && !host.protected && !await ask({
+        title: `End ${host.name} now?`,
+        text: 'It is not asked to finish first: requests under way are cut off and nothing is saved on the way out. Stop asks it to finish, and ends it only if it has not after a grace period.',
+        verb: 'End now',
+        tone: 'danger',
+      })) return;
+      act(`${verb}:${host.pid}`, () => post(path, { force, now }));
     },
   });
   return h('div', { class: 'actions' },
     run('Restart', `/api/hosts/${host.pid}/restart`),
-    run('Stop', `/api/hosts/${host.pid}/stop`, 'danger'));
+    run('Stop', `/api/hosts/${host.pid}/stop`, 'danger', { title: `Ask ${host.name} to finish, then end it` }),
+    endNow && run('End now', `/api/hosts/${host.pid}/stop`, 'danger-quiet', { now: true, title: `End ${host.name} at once, without asking it to finish` }));
 }
 
 function startAction(item) {
   if (item.running) return badge('Running', 'ok');
   const locked = item.protected && !state?.allowForce;
-  return button({
-    key: `Start:${item.project}`,
-    label: 'Start',
-    tone: 'primary',
-    disabled: locked,
-    title: locked ? LOCKED : `Start ${item.name}`,
-    run: async () => {
-      const force = await forceFor(item.name, item.protected, 'Start');
-      if (force === undefined || force === null) return;
-      act(`Start:${item.project}`, () => post('/api/hosts/start', { name: item.project, force }));
-    },
+  const key = `Start:${item.project}`;
+  const start = async (options = {}) => {
+    const force = await forceFor(item.name, item.protected, 'Start');
+    if (force === undefined || force === null) return;
+    act(key, () => post('/api/hosts/start', { name: item.project, force, ...options }));
+  };
+  return h('div', { class: 'actions end' },
+    button({ key, label: 'Start', tone: 'primary', disabled: locked, title: locked ? LOCKED : `Start ${item.name}`, run: () => start() }),
+    button({
+      iconName: 'options', label: h('span', { class: 'sr' }, 'Start with options'), tone: 'icon', disabled: locked || busy.has(key),
+      title: locked ? LOCKED : 'Start with a launch profile, or watching for changes',
+      run: async () => {
+        const choice = await startOptions(item);
+        if (choice) start(choice);
+      },
+    }));
+}
+
+/** The side panel that asks how to start: which launch profile, and whether to watch for changes. */
+async function startOptions(item) {
+  const name = `profile-${Math.random().toString(36).slice(2)}`;
+  const radios = item.profiles.map((profile, i) => h('input', { type: 'radio', name, value: profile, checked: i === 0 }));
+  const watch = h('input', { type: 'checkbox' });
+  const confirmed = await ask({
+    title: `Start ${item.name}`,
+    verb: 'Start',
+    body: h('div', { class: 'form' },
+      radios.length
+        ? h('fieldset', null, h('legend', null, 'Launch profile'),
+          radios.map((radio) => h('label', { class: 'choice' }, radio, h('span', null, radio.value))))
+        : h('p', null, 'This project has no launch profiles: it starts with its defaults.'),
+      h('fieldset', null, h('legend', null, 'Changes'),
+        h('label', { class: 'choice' }, watch, h('span', null, 'Watch for changes',
+          h('small', null, 'Runs it with ', h('code', null, 'dotnet watch'), ', which rebuilds and restarts it as you save.'))))),
   });
+  if (!confirmed) return null;
+  return { profile: radios.find((r) => r.checked)?.value ?? null, watch: watch.checked };
 }
 
 function table(headings, rows) {
@@ -257,15 +340,17 @@ const stat = (label, value, tone) => h('div', { class: tone ? `stat ${tone}` : '
 function hostsPage() {
   if (!state) return [h('h1', null, 'Hosts'), h('p', { class: 'lead' }, 'Looking at this machine…')];
   const hosts = state.hosts;
+  const wanted = filters.hosts.trim().toLowerCase();
+  const shown = hosts.filter((x) => matches(wanted, x.name, x.pid, x.url, ...(x.ports ?? [])));
   const healthy = hosts.filter((x) => x.status === 'up' || x.status === 'running').length;
   const attention = hosts.filter((x) => TONES[x.status] === 'warn' || TONES[x.status] === 'bad').length;
   const memory = hosts.reduce((sum, x) => sum + (x.memoryMb ?? 0), 0);
 
-  const rows = hosts.map((host) => h('tr', null,
+  const rows = shown.map((host) => h('tr', { class: host.protected ? 'guarded' : null },
     h('td', null, h('a', { class: 'name', href: `#/host/${host.pid}` }, host.name), hostBadges(host)),
+    h('td', { class: 'num mono' }, host.pid),
     h('td', null, statusOf(host)),
     h('td', null, address(host)),
-    h('td', { class: 'num mono' }, host.pid),
     h('td', { class: 'num' }, span(host.started) || dash()),
     h('td', { class: 'num' }, `${host.memoryMb} MB`),
     h('td', { class: 'muted' }, host.kind, host.profile ? ` · ${host.profile}` : '', host.launcher === 'dotnet watch' ? ' · watch' : ''),
@@ -289,23 +374,49 @@ function hostsPage() {
         button({
           key: key('Down', label), label: 'Down', tone: 'danger', title: `Stop ${label === 'All Hosts' ? 'every host' : label}`,
           run: () => act(key('Down', label), () => post('/api/repos/down', { file: repo.file, targets: list })),
+        }),
+        button({
+          key: key('Build', label), label: 'Build', title: `Build ${label === 'All Hosts' ? 'every host' : label} with dotnet build; the result shows under Activity`,
+          run: () => act(key('Build', label), () => post('/api/repos/build', { file: repo.file, targets: list })),
         })))));
   });
 
   const activity = [...state.activity].reverse().slice(0, 12).map((line) =>
     h('li', null, h('time', { datetime: line.at, title: moment(line.at) }, clock(line.at)), h('span', { class: line.level }, line.message)));
 
+  const stoppable = hosts.filter((x) => !x.protected);
+  const kept = hosts.length - stoppable.length;
+  const stopAll = button({
+    key: 'stop-all', label: 'Stop all', tone: 'danger', disabled: stoppable.length === 0,
+    title: stoppable.length ? 'Stop every running host; protected hosts are kept' : 'No host to stop',
+    run: async () => {
+      if (!await ask({
+        title: `Stop ${plural(stoppable.length, 'host', 'hosts')}?`,
+        text: `Each is asked to finish, then ended.${kept ? ` ${plural(kept, 'protected host is', 'protected hosts are')} kept.` : ''}`,
+        body: h('ul', { class: 'chips' }, stoppable.map((x) => h('li', null, x.name))),
+        verb: 'Stop all',
+        tone: 'danger',
+      })) return;
+      act('stop-all', () => post('/api/hosts/stop-all', {}));
+    },
+  });
+
   return [
-    h('h1', null, 'Hosts'),
-    h('p', { class: 'lead' }, 'The .NET apps running on this machine, refreshed as they change.'),
+    h('div', { class: 'head' },
+      h('div', null,
+        h('h1', null, 'Hosts'),
+        h('p', { class: 'lead' }, 'The .NET apps running on this machine, refreshed as they change.')),
+      h('div', { class: 'actions' }, hosts.length > 0 && search('hosts', 'Filter by name, PID or port', 'Filter hosts'), stopAll)),
     h('div', { class: 'stats' },
       stat('Running', hosts.length),
       stat('Healthy', healthy, hosts.length && healthy === hosts.length ? 'ok' : null),
       stat('Need Attention', attention, attention ? 'warn' : null),
       stat('Memory', `${memory.toLocaleString()} MB`)),
-    hosts.length
-      ? table([['Name'], ['Health'], ['Address'], ['PID', 'num'], ['Uptime', 'num'], ['Memory', 'num'], ['Kind'], ['']], rows)
-      : empty('empty', 'Nothing Is Running', ['Start a project from the ', h('a', { href: '#/catalog' }, 'catalog'), ', or a repository below.']),
+    hosts.length && !shown.length
+      ? empty('search', 'No Matching Hosts', `No running host's name, PID or port holds “${filters.hosts.trim()}”.`)
+      : hosts.length
+        ? table([['Name'], ['PID', 'num'], ['Health'], ['Address'], ['Uptime', 'num'], ['Memory', 'num'], ['Kind'], ['']], rows)
+        : empty('empty', 'Nothing Is Running', ['Start a project from the ', h('a', { href: '#/catalog' }, 'catalog'), ', or a repository below.']),
     repos.length > 0 && h('h2', null, 'Repositories', h('span', { class: 'hint' }, 'with an orihosts.json')),
     repos.length > 0 && h('div', { class: 'panel' }, repos),
     activity.length > 0 && h('h2', null, 'Activity'),
@@ -315,10 +426,10 @@ function hostsPage() {
 
 function catalogPage() {
   if (!state) return [h('h1', null, 'Catalog'), h('p', { class: 'lead' }, 'Reading the catalog…')];
-  const wanted = filter.trim().toLowerCase();
-  const items = state.catalog.filter((item) => !wanted || item.name.toLowerCase().includes(wanted) || item.project.toLowerCase().includes(wanted));
+  const wanted = filters.catalog.trim().toLowerCase();
+  const items = state.catalog.filter((item) => matches(wanted, item.name, item.project));
   const rows = items.map((item) => h('tr', null,
-    h('td', null, h('span', { class: 'name' }, item.name),
+    h('td', null, h('a', { class: 'name', href: `#/project/${encodeURIComponent(item.project)}` }, item.name),
       (item.protected || item.key) && h('span', { class: 'badges' },
         item.protected && badge('Protected', 'guard'),
         item.key && badge('orihosts.json', null, item.repoFile))),
@@ -334,17 +445,12 @@ function catalogPage() {
         h('h1', null, 'Catalog'),
         h('p', { class: 'lead' }, `${state.catalog.length} projects can be started`, state.scannedAt ? `, scanned ${span(state.scannedAt)} ago` : '', '.')),
       h('div', { class: 'actions' },
-        h('input', {
-          id: 'filter', type: 'search', placeholder: 'Filter by name or path (press /)', 'aria-label': 'Filter projects', value: filter,
-          title: 'Press / to filter, Esc to clear',
-          oninput: (event) => { filter = event.target.value; render(); },
-          onkeydown: (event) => { if (event.key === 'Escape') { filter = ''; event.target.value = ''; render(); } },
-        }),
+        search('catalog', 'Filter by name or path', 'Filter projects'),
         button({ key: 'scan', label: 'Scan again', run: () => act('scan', () => post('/api/catalog/scan')) }))),
     items.length
       ? table([['Name'], ['Framework'], ['Ports'], ['Profiles'], ['Project'], ['']], rows)
       : wanted
-        ? empty('search', 'No Matching Projects', `No project's name or path holds “${filter.trim()}”.`)
+        ? empty('search', 'No Matching Projects', `No project's name or path holds “${filters.catalog.trim()}”.`)
         : empty('catalog', 'No Projects Yet', "Add the folders that hold your repositories with 'orihosts init --global', then scan again."),
   ];
 }
@@ -359,7 +465,7 @@ function hostPage(pid) {
 
   // The output keeps its element across redraws, so the stream and what was read stay; only its scroll place needs putting back.
   const log = document.getElementById('log') ?? h('pre', { id: 'log', class: 'log', tabindex: '0', 'aria-label': 'Output', 'data-name': '' });
-  if (log.dataset.name !== host.name) followLog(log, host.name);
+  if (log.dataset.name !== host.name || log.dataset.source !== logSource) followLog(log, host.name, logSource);
   const top = log.scrollTop;
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   requestAnimationFrame(() => { log.scrollTop = atEnd ? log.scrollHeight : top; });
@@ -369,7 +475,7 @@ function hostPage(pid) {
     back,
     h('div', { class: 'head' },
       h('div', null, h('h1', null, host.name, ' ', hostBadges(host)), h('p', { class: 'lead' }, statusOf(host))),
-      hostActions(host)),
+      hostActions(host, { endNow: true })),
     h('div', { class: 'panel pad' }, h('dl', { class: 'facts' },
       fact('Address', address(host)),
       fact('PID', h('span', { class: 'badge' }, host.pid)),
@@ -382,6 +488,11 @@ function hostPage(pid) {
       fact('Command Line', host.commandLine && h('span', { class: 'mono' }, host.commandLine)))),
     h('div', { class: 'log-head' },
       h('h2', null, 'Output'),
+      logSources.length > 1 && h('div', { class: 'seg', role: 'group', 'aria-label': 'Which log' },
+        logSources.map((source) => h('button', {
+          type: 'button', 'aria-pressed': String(source === logSource), title: SOURCES[source][1],
+          onclick: () => { logSource = source; render(); },
+        }, SOURCES[source][0]))),
       button({
         label: 'Copy', iconName: 'copy', title: 'Copy the output shown',
         run: () => navigator.clipboard.writeText(log.textContent).then(() => say('Output copied.'), () => say('The browser did not allow copying.', true)),
@@ -390,9 +501,63 @@ function hostPage(pid) {
   ];
 }
 
-function followLog(log, name) {
+// Which of a host's logs the host page shows: what start captured, its error stream, or the app's own newest log.
+const SOURCES = {
+  output: ['Output', 'What the host wrote, as orihosts captured it'],
+  errors: ['Errors', 'Only what the host wrote to its error stream'],
+  app: ['App log', "The app's own newest log file"],
+};
+let logSource = 'output';
+let logSources = [];
+
+async function projectPage(arg) {
+  const path = decodeURIComponent(arg ?? '');
+  const back = h('a', { class: 'back', href: '#/catalog' }, icon('back'), 'Catalog');
+  const project = await get(`/api/projects?project=${encodeURIComponent(path)}`);
+  const item = state?.catalog.find((x) => x.project === project.project);
+  const fact = (name, value) => [h('dt', null, name), h('dd', null, value === null || value === undefined || value === '' || value?.length === 0 ? dash() : value)];
+  const running = project.runningPids.map((pid) => h('a', { href: `#/host/${pid}` }, `PID ${pid}`));
+  const git = project.git;
+  return [
+    back,
+    h('div', { class: 'head' },
+      h('div', null,
+        h('h1', null, project.name, ' ', h('span', { class: 'badges' },
+          project.protected && badge('Protected', 'guard'),
+          project.key && badge('orihosts.json', null, project.repoFile))),
+        h('p', { class: 'lead' }, running.length ? ['Running: ', running.flatMap((link, i) => i ? [', ', link] : [link]), '.'] : 'Not running.')),
+      item && h('div', { class: 'actions' }, startAction(item))),
+    h('div', { class: 'panel pad' }, h('dl', { class: 'facts' },
+      fact('Project', h('span', { class: 'mono' }, project.project)),
+      fact('Framework', project.framework),
+      fact('Repository', h('span', { class: 'mono' }, project.repo)),
+      fact('Branch', git && [git.branch, ' ', git.changes ? badge(`${plural(git.changes, 'change', 'changes')} not committed`, 'warn') : badge('Clean', 'ok')]),
+      fact('Last Commit', git?.last),
+      fact('Ports', project.ports.length ? h('span', { class: 'mono' }, project.ports.join(', ')) : null),
+      fact('orihosts.json', project.key && [h('span', { class: 'mono' }, project.repoFile), ` · host ${project.key}`]),
+      fact('Databases', project.databases.length ? project.databases.map((d) => h('div', null, `${d.database} (${d.provider ?? 'unknown provider'}, tenant ${d.tenant})`)) : null))),
+    h('h2', null, 'Launch Profiles'),
+    project.profiles.length
+      ? table([['Name'], ['Addresses'], ['Environment']], project.profiles.map((p) => h('tr', null,
+        h('td', null, h('span', { class: 'name' }, p.name)),
+        h('td', null, p.urls.length ? p.urls.flatMap((u, i) => [i ? ', ' : '', h('span', { class: 'mono' }, u)]) : dash()),
+        h('td', { class: 'muted' }, p.environment ?? dash()))))
+      : empty('options', 'No Launch Profiles', 'It starts with its defaults.'),
+    h('h2', null, 'Logs'),
+    project.logs.length
+      ? table([['File'], ['Kind'], ['Written', 'num']], project.logs.map((l) => h('tr', null,
+        h('td', { class: 'mono wrap' }, l.path),
+        h('td', { class: 'muted' }, SOURCES[l.source]?.[0] ?? l.source),
+        h('td', { class: 'num', title: moment(l.lastWrite) }, `${span(l.lastWrite)} ago`))))
+      : empty('file', 'No Logs Yet', "Start it from here or with 'orihosts start' and its output is kept."),
+  ];
+}
+
+function followLog(log, name, source = 'output') {
   leave();
+  if (log.dataset.name !== name) { logSource = source = 'output'; logSources = []; }
   log.dataset.name = name;
+  log.dataset.source = source;
   log.textContent = '';
   const add = (line) => {
     const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
@@ -400,14 +565,16 @@ function followLog(log, name) {
     if (atEnd) log.scrollTop = log.scrollHeight;
   };
   let stream = null;
-  get(`/api/logs?name=${encodeURIComponent(name)}&tail=400`).then((answer) => {
+  get(`/api/logs?name=${encodeURIComponent(name)}&source=${source}&tail=400`).then((answer) => {
+    const known = (answer.sources ?? []).filter((x) => SOURCES[x]);
+    if (known.join() !== logSources.join()) { logSources = known; render(); }
     if (!answer.file) {
       log.textContent = "No captured output: this host was not started by orihosts. 'orihosts start' captures it.";
       return;
     }
     log.textContent = answer.lines.join('\n') + (answer.lines.length ? '\n' : '');
     log.scrollTop = log.scrollHeight;
-    stream = new EventSource(`/api/logs/stream?name=${encodeURIComponent(name)}`);
+    stream = new EventSource(`/api/logs/stream?name=${encodeURIComponent(name)}&source=${source}`);
     stream.addEventListener('line', (event) => add(JSON.parse(event.data)));
   }).catch((error) => { log.textContent = error.message; });
   leave = () => { stream?.close(); leave = () => {}; };
@@ -426,7 +593,9 @@ async function doctorPage() {
       h('div', null, h('h1', null, 'Doctor'),
         h('p', { class: 'lead' }, problems ? 'Problems found: they are listed first in each section.' : warnings ? 'Some things to look at.' : 'All is well.',
           ' ', h('span', { class: 'when' }, `Last checked at ${clock(Date.now())}.`))),
-      button({ label: 'Check again', title: 'Look at the hosts, ports and tools again; the catalog is scanned from the Catalog page', run: () => render() })),
+      h('div', { class: 'actions' },
+        tidyButton(),
+        button({ label: 'Check again', title: 'Look at the hosts, ports and tools again; the catalog is scanned from the Catalog page', run: () => render() }))),
     h('div', { class: 'stats' },
       stat('Checks Passed', count('Ok'), 'ok'),
       stat('Warnings', warnings, warnings ? 'warn' : null),
@@ -437,14 +606,31 @@ async function doctorPage() {
         .sort((a, b) => Object.keys(SEVERITY).indexOf(b.severity) - Object.keys(SEVERITY).indexOf(a.severity))
         .map((f) => h('div', { class: 'finding' },
           badge(...(SEVERITY[f.severity] ?? [f.severity])),
-          h('span', null, f.message)))),
+          h('span', { class: 'text' }, rich(f.message)),
+          fixFor(f)))),
     ]),
   ];
 }
 
+const tidyButton = () => button({
+  key: 'tidy', label: 'Tidy', title: 'Shut down idle build servers and forget hosts that are gone, as orihosts tidy does',
+  run: () => act('tidy', () => post('/api/tidy')),
+});
+
+/** The button that does what a finding suggests, where the dashboard can do it. */
+function fixFor(finding) {
+  if (finding.severity === 'Ok') return null;
+  if (finding.message.includes("'orihosts tidy'")) return tidyButton();
+  if (finding.message.includes("'orihosts scan'")) return button({ key: 'scan', label: 'Scan again', run: () => act('scan', () => post('/api/catalog/scan')) });
+  return null;
+}
+
 async function portsPage() {
-  const listeners = await get('/api/ports');
-  const rows = listeners.map((l) => h('tr', null,
+  const [listeners, free] = await Promise.all([get('/api/ports'), get('/api/ports/free')]);
+  const wanted = filters.ports.trim().toLowerCase();
+  const shown = listeners.filter((l) => matches(wanted, l.port, l.pid, l.process, l.host, l.address));
+  const block = free[0];
+  const rows = shown.map((l) => h('tr', null,
     h('td', { class: 'num mono' }, l.port),
     h('td', null, h('span', { class: 'mono' }, l.address), l.exposed && h('span', { class: 'badges' }, badge('Every Interface', 'warn'))),
     h('td', { class: 'num mono' }, l.pid),
@@ -452,17 +638,32 @@ async function portsPage() {
     h('td', null, l.host ? h('a', { class: 'name', href: `#/host/${l.pid}` }, l.host) : dash())));
   return [
     h('div', { class: 'head' },
-      h('div', null, h('h1', null, 'Ports'), h('p', { class: 'lead' }, `${listeners.length} ports are listened on, and by whom.`)),
-      button({ label: 'Refresh', run: () => render() })),
-    listeners.length ? table([['Port', 'num'], ['Address'], ['PID', 'num'], ['Process'], ['Host']], rows) : empty('ports', 'Nothing Listens', 'No process listens on a TCP port right now.'),
+      h('div', null, h('h1', null, 'Ports'), h('p', { class: 'lead' }, `${plural(listeners.length, 'port is', 'ports are')} listened on, and by whom.`)),
+      h('div', { class: 'actions' }, listeners.length > 0 && search('ports', 'Filter by port, PID or process', 'Filter ports'), button({ label: 'Refresh', run: () => render() }))),
+    block && h('div', { class: 'panel pad free' },
+      h('div', null,
+        h('div', { class: 'label' }, 'Next Free Ports'),
+        h('div', { class: 'value mono' }, `${block.first}–${block.last}`),
+        h('div', { class: 'muted' }, 'Free on this machine and claimed by no project: for a new project’s launch profile.')),
+      h('div', { class: 'copyable' },
+        h('code', null, `"applicationUrl": "${block.applicationUrl}"`),
+        button({
+          label: 'Copy', iconName: 'copy', title: 'Copy the applicationUrl line',
+          run: () => navigator.clipboard.writeText(`"applicationUrl": "${block.applicationUrl}"`).then(() => say('Copied.'), () => say('The browser did not allow copying.', true)),
+        }))),
+    !listeners.length
+      ? empty('ports', 'Nothing Listens', 'No process listens on a TCP port right now.')
+      : shown.length
+        ? table([['Port', 'num'], ['Address'], ['PID', 'num'], ['Process'], ['Host']], rows)
+        : empty('search', 'No Matching Ports', `No port, PID or process holds “${filters.ports.trim()}”.`),
   ];
 }
 
 async function configPage() {
   const config = await get('/api/config');
   const file = (f) => [
-    h('h2', { class: 'path' }, f.file),
-    f.problems.length > 0 && h('div', { class: 'panel' }, f.problems.map((p) => h('div', { class: 'finding' }, badge('Problem', 'bad'), h('span', null, p)))),
+    h('h2', { class: 'path' }, f.file, f.text && !f.problems.length && badge('Valid', 'ok', 'Read without a problem, as orihosts config validate would')),
+    f.problems.length > 0 && h('div', { class: 'panel' }, f.problems.map((p) => h('div', { class: 'finding' }, badge('Problem', 'bad'), h('span', { class: 'text' }, rich(p))))),
     f.text
       ? h('div', { class: 'panel' }, h('pre', { class: 'code' }, f.text))
       : f.problems.length === 0 && empty('file', 'Not Written Yet', "'orihosts init --global' writes it with your roots and the defaults."),
@@ -497,10 +698,12 @@ function drawThemes() {
 
 // ---- routing and live updates --------------------------------------------------------------------------------
 
-const routes = { hosts: hostsPage, catalog: catalogPage, host: hostPage, doctor: doctorPage, ports: portsPage, config: configPage };
+const routes = { hosts: hostsPage, catalog: catalogPage, host: hostPage, project: projectPage, doctor: doctorPage, ports: portsPage, config: configPage };
+const parents = { host: 'hosts', project: 'catalog' };   // the section a detail page belongs to
 const liveRoutes = new Set(['hosts', 'catalog', 'host']);   // pages drawn from the pushed state
-const titles = { hosts: 'Hosts', catalog: 'Catalog', doctor: 'Doctor', ports: 'Ports', config: 'Config' };
+const titles = { hosts: 'Hosts', catalog: 'Catalog', host: 'Host', project: 'Project', doctor: 'Doctor', ports: 'Ports', config: 'Config' };
 let drawn = '';
+let wasDown = false;   // the live updates broke off: redraw the page once they are back
 
 function route() {
   const [, name = 'hosts', arg] = location.hash.split('/');
@@ -513,10 +716,10 @@ async function render() {
   if (key !== drawn && name !== 'host') leave();
   for (const link of document.querySelectorAll('#nav a')) {
     link.toggleAttribute('aria-current', false);
-    if (link.getAttribute('href') === `#/${name === 'host' ? 'hosts' : name}`) link.setAttribute('aria-current', 'page');
+    if (link.getAttribute('href') === `#/${parents[name] ?? name}`) link.setAttribute('aria-current', 'page');
   }
 
-  const hadFocus = document.activeElement?.id === 'filter' || (name === 'catalog' && focusFilter);
+  const hadFocus = (document.activeElement?.id === 'filter' && key === drawn) || (name === 'catalog' && focusFilter);
   if (name === 'catalog' && state) focusFilter = false;
   const scroll = window.scrollY;
   let content;
@@ -524,7 +727,7 @@ async function render() {
     if (key !== drawn && !liveRoutes.has(name)) main.replaceChildren(h('p', { class: 'lead' }, 'Looking…'));
     content = await routes[name](arg);
   } catch (error) {
-    content = [h('h1', null, 'That Did Not Work'), h('p', { class: 'lead' }, error.message)];
+    content = troublePage(error);
   }
 
   if (`${route()[0]}/${route()[1] ?? ''}` !== key) return;   // the person moved on while this was loading
@@ -537,10 +740,28 @@ async function render() {
   if (key !== drawn) {
     drawn = key;
     window.scrollTo(0, 0);
-    document.title = `${name === 'host' ? (state?.hosts.find((x) => String(x.pid) === arg)?.name ?? 'Host') : titles[name]} · orihosts`;
+    const detail = name === 'host'
+      ? state?.hosts.find((x) => String(x.pid) === arg)?.name ?? 'Host'
+      : name === 'project' ? state?.catalog.find((x) => x.project === decodeURIComponent(arg ?? ''))?.name ?? 'Project' : null;
+    document.title = `${detail ?? titles[name]} · orihosts`;
   } else {
     window.scrollTo(0, scroll);
   }
+}
+
+/** What a page shows when it can't be drawn: the reason in a sentence, and a way to try again. */
+function troublePage(error) {
+  const known = error instanceof Trouble;
+  const title = known ? error.title : 'Something Went Wrong';
+  const sentence = known ? error.message : `The page hit an error it did not expect: ${error.message}`;
+  return [
+    h('h1', null, titles[route()[0]] ?? 'orihosts'),
+    h('div', { class: 'panel' }, h('div', { class: 'empty trouble' },
+      icon(error.kind === 'offline' ? 'offline' : 'alert'),
+      h('strong', null, title),
+      h('span', null, rich(sentence)),
+      h('div', { class: 'actions' }, button({ label: 'Try again', tone: 'primary', run: () => render() })))),
+  ];
 }
 
 function connect() {
@@ -553,10 +774,13 @@ function connect() {
     const count = document.getElementById('host-count');
     count.textContent = state.hosts.length;
     count.hidden = state.hosts.length === 0;
-    if (liveRoutes.has(route()[0])) render();
+    if (liveRoutes.has(route()[0]) || wasDown) render();
+    wasDown = false;
   });
   events.onerror = () => {
+    wasDown = true;
     live.replaceChildren(h('span', { class: 'text' }, 'Not connected'));
+    if (route()[0] !== 'host') get('/api/version').catch((error) => { if (error.kind === 'offline' || error.kind === 'signed-out') main.replaceChildren(...troublePage(error)); });
     live.className = 'live off';
     live.title = "Is 'orihosts dashboard' still running?";
   };
@@ -576,7 +800,8 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.target.closest?.('input, textarea, [contenteditable]')) return;
   event.preventDefault();
-  if (route()[0] === 'catalog') document.getElementById('filter')?.focus();
+  const here = document.getElementById('filter');
+  if (here) here.focus();
   else { focusFilter = true; location.hash = '#/catalog'; }
 });
 

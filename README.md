@@ -64,12 +64,13 @@ orihosts                                   # see it running
 
 ## Try it on the sample apps
 
-`samples/` holds two small apps and the `orihosts.json` that ties them together:
+`samples/` holds three small apps. Two are tied together by `samples/orihosts.json`:
 
-| Host | What it is |
+| App | What it is |
 |---|---|
 | `worker` | A background worker. It listens on no port, so it counts as healthy while it runs. |
 | `web` | An ASP.NET Core app on http://localhost:7811. It depends on `worker`, so it starts after it. |
+| `Sample.Protected` | A background job that also answers on http://localhost:7815. It stands in for something that must not be stopped by accident, and is left out of `orihosts.json` on purpose. See [A protected host](#a-protected-host) below. |
 
 From a clone, with only the .NET SDK and without installing the tool or writing any config:
 
@@ -88,6 +89,34 @@ the same folder.
 
 Run `down` before you change and rebuild the tool. Each started host runs under a supervisor that is the tool's own
 executable, and the build cannot replace that file while one runs.
+
+### A protected host
+
+Protection is set on your machine, never by a repository, so this one step writes the user config. If you have
+none yet, make one with the samples as its root (from `samples`):
+
+```
+dotnet run --project ../src/OriHosts -- init --global --root .
+```
+
+Then open the file (`dotnet run --project ../src/OriHosts -- config path` prints where it is) and add:
+
+```json
+"protected": [
+  { "name": "sample-protected", "ports": [ 7815 ], "note": "The sample of a protected host: stop it with --force." }
+]
+```
+
+A process listening on port 7815 is now `sample-protected`. Start it, and see the tool keep its hands off:
+
+```
+dotnet run --project ../src/OriHosts -- start Sample.Protected       # starts it; protection is about stopping
+dotnet run --project ../src/OriHosts -- stop sample-protected        # refused, with the note
+dotnet run --project ../src/OriHosts -- dashboard                    # marked Protected; its Stop is off
+dotnet run --project ../src/OriHosts -- stop sample-protected --force
+```
+
+`down` and `killall` leave it running; stop it with `--force` when you are done.
 
 ## `orihosts.json`
 
@@ -174,11 +203,18 @@ orihosts dashboard [--port 7390] [--no-open]
 ![A host's page in the dashboard: its details and its output, streaming](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-host.png)
 
 It shows the running hosts with live health, a host's details with its output streaming, the repositories with
-*up* and *down*, the catalog, the listening ports, the doctor's report and the config files. Hosts can be started,
-stopped and restarted from it. It runs until you press Ctrl+C; the hosts keep running.
+*up*, *down* and *build*, the catalog with each project's details, the listening ports with the next free block, the
+doctor's report and the config files. From it you can start a project (with a launch profile, or watching for
+changes), stop, end, restart and stop all hosts, build, tidy and scan. It runs until you press Ctrl+C; the hosts keep
+running.
 
 It has a light and a dark theme. By default it follows your system; the switch at the top right picks one, and the
-browser remembers the choice. Press `/` on any page to filter the catalog, and Esc to clear the filter.
+browser remembers the choice. Press `/` to search the page you are on (hosts by name, PID or port; the catalog;
+the ports), and Esc to clear the search.
+
+What stays on the command line: `clean` and `ef`, which delete files or change databases; `init` and editing the
+config; `logs --raw`, which shows secrets unmasked; and what only makes sense in a terminal (`watch`, `--json`,
+`completion`, `--dry-run`).
 
 Access is limited to you:
 

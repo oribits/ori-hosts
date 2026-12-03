@@ -244,6 +244,59 @@ public sealed class DashboardTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Stop_all_stops_every_host_but_the_protected_ones()
+    {
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Post, "/api/hosts/stop-all"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("Stopped 1 host.", body);
+        Assert.Contains("Kept 1 protected host.", body);
+        Assert.Contains(41, _killer.Killed);
+        Assert.DoesNotContain(42, _killer.Killed);
+    }
+
+    [Fact]
+    public async Task A_project_page_tells_what_info_does_and_an_unknown_project_is_not_found()
+    {
+        (_, string catalog) = await SendAsync(Request(HttpMethod.Get, "/api/catalog"));
+        string project = System.Text.Json.JsonElement.Parse(catalog)[0].GetProperty("project").GetString()!;
+
+        (HttpStatusCode status, string body) =
+            await SendAsync(Request(HttpMethod.Get, $"/api/projects?project={Uri.EscapeDataString(project)}"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"name\":\"shop\"", body);
+        Assert.Contains("\"runningPids\":[41]", body);
+        string nowhere = Uri.EscapeDataString(_temp.PathTo("nowhere.csproj"));
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(Request(HttpMethod.Get, $"/api/projects?project={nowhere}"))).Status);
+    }
+
+    [Fact]
+    public async Task Tidy_free_ports_and_build_answer()
+    {
+        (HttpStatusCode tidy, string said) = await SendAsync(Request(HttpMethod.Post, "/api/tidy"));
+        Assert.Equal(HttpStatusCode.OK, tidy);
+        Assert.Contains("No build server was running.", said);
+
+        (HttpStatusCode free, string blocks) = await SendAsync(Request(HttpMethod.Get, "/api/ports/free"));
+        Assert.Equal(HttpStatusCode.OK, free);
+        Assert.Contains("\"applicationUrl\":\"https://localhost:", blocks);
+
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await SendAsync(Request(HttpMethod.Post, "/api/repos/build", body: """{ "file": "nowhere/orihosts.json" }"""))).Status);
+    }
+
+    [Fact]
+    public async Task A_log_says_which_kinds_of_log_the_host_has()
+    {
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/logs?name=shop"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"sources\":[", body);
+    }
+
     private sealed class NoSpawner : IDetachedSpawner
     {
         public int Spawn(string file, IReadOnlyList<string> arguments, string workingDirectory, bool userEnvironment) => 1;

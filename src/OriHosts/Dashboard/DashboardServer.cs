@@ -12,11 +12,16 @@ using OriHosts.Config;
 using OriHosts.Discovery;
 using OriHosts.Doctor;
 using OriHosts.Groups;
+using OriHosts.Guards.Orchard;
+using OriHosts.Housekeeping;
+using OriHosts.Info;
 using OriHosts.Io;
 using OriHosts.Lifecycle;
 using OriHosts.Logs;
 using OriHosts.Platform;
+using OriHosts.Ports;
 using OriHosts.Security;
+using OriHosts.Tools;
 
 namespace OriHosts.Dashboard;
 
@@ -41,6 +46,7 @@ public sealed class DashboardServer : IAsyncDisposable
     private readonly Func<HostWorkspace, HostLifecycle> _lifecycles;
     private readonly ConcurrentQueue<ActivityJson> _activity = new();
     private readonly WebApplication _app;
+    private int _building;   // 1 while a build from the dashboard runs
 
     public DashboardServer(
         Func<HostWorkspace> workspaces,
@@ -216,10 +222,11 @@ public sealed class DashboardServer : IAsyncDisposable
             context => Guarded(
                 context,
                 async workspace => {
-                string? file = await LogFileAsync(workspace, context);
-                int tail = int.TryParse(context.Request.Query["tail"], out int wanted) ? Math.Clamp(wanted, 1, 2000) : 200;
+                    IReadOnlyList<LogFile> files = await LogFilesAsync(workspace, context);
+                    string? file = Pick(files, context.Request.Query["source"].ToString())?.Path;
+                    int tail = int.TryParse(context.Request.Query["tail"], out int wanted) ? Math.Clamp(wanted, 1, 2000) : 200;
                     IReadOnlyList<string> lines = file is null ? [] : [.. LogTailer.Tail(file, tail).Select(l => Redactor.Redact(l).Value)];
-                    await Write(context, new LogJson(file, lines), Json.LogJson);
+                    await Write(context, new LogJson(file, lines, [.. files.Select(f => SourceName(f.Source)).Distinct()]), Json.LogJson);
                 }));
 
         app.MapGet(
@@ -227,7 +234,8 @@ public sealed class DashboardServer : IAsyncDisposable
             context => Guarded(
                 context,
                 async workspace => {
-                string file = await LogFileAsync(workspace, context) ?? throw new HostNotFoundException("No log found for that host.");
+                    string file = Pick(await LogFilesAsync(workspace, context), context.Request.Query["source"].ToString())?.Path ??
+                        throw new HostNotFoundException("No log found for that host.");
                     StartEvents(context);
                     await foreach (string line in LogTailer.FollowAsync(file, 0, context.RequestAborted)) {
                         await SendAsync(context, "line", JsonSerializer.Serialize(Redactor.Redact(line).Value, Json.String));
@@ -366,6 +374,178 @@ public sealed class DashboardServer : IAsyncDisposable
                         .ToList();
                     await Write(context, new ConfigJson(user, repos), Json.ConfigJson);
                 }));
+
+        MapHousekeeping(app);
+    }
+
+    /// <summary>What the command line does beyond starting and stopping one host: stop all, build, tidy, a project's details, free ports.</summary>
+    private void MapHousekeeping(IEndpointRouteBuilder app)
+    {
+        app.MapPost(
+            "/api/hosts/stop-all",
+            context => Guarded(
+                context,
+                async workspace => {
+                    StopAllRequest request = await ReadAsync(context, Json.StopAllRequest) ?? new StopAllRequest(false);
+                    bool force = MayForce(workspace, request.Force);
+                    IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(health: false, cancellation: context.RequestAborted);
+                    HostLifecycle lifecycle = _lifecycles(workspace);
+                    var stopped = new List<string>();
+                    var left = new List<string>();
+                    foreach (RunningHost host in hosts.Where(h => !h.Protected || force)) {
+                        if (await lifecycle.StopAsync(host, cancellation: context.RequestAborted)) {
+                            stopped.Add(host.Name);
+                            Note($"Stopped {host.Name} (pid {host.Pid}).");
+                        }
+                        else {
+                            left.Add(host.Name);
+                            Note($"{host.Name} (pid {host.Pid}) is still running.", "warning");
+                        }
+                    }
+
+                    int kept = hosts.Count(h => h.Protected && !force);
+                    string message = (stopped.Count == 0 ? "No host to stop." : $"Stopped {Count(stopped.Count, "host", "hosts")}.") +
+                        (kept > 0 ? $" Kept {Count(kept, "protected host", "protected hosts")}." : "") +
+                        (left.Count > 0 ? $" Still running: {string.Join(", ", left)}." : "");
+                    if (left.Count > 0) {
+                        throw new HostRefusedException(message);
+                    }
+
+                    await Write(context, new MessageJson(message), Json.MessageJson);
+                }));
+
+        app.MapPost(
+            "/api/repos/build",
+            context => Guarded(
+                context,
+                async workspace => {
+                    (RepoView repo, IReadOnlyList<string> keys) = RepoTargets(
+                        workspace,
+                        await ReadAsync(context, Json.RepoRequest),
+                        GroupPlanner.Up);
+                    if (Interlocked.CompareExchange(ref _building, 1, 0) != 0) {
+                        throw new HostRefusedException("A build is already running: wait for it to finish.");
+                    }
+
+                    _ = Task.Run(() => BuildAsync(repo.File, keys));
+                    context.Response.StatusCode = StatusCodes.Status202Accepted;
+                    await Write(context, new MessageJson($"Building {string.Join(", ", keys)}."), Json.MessageJson);
+                }));
+
+        app.MapPost(
+            "/api/tidy",
+            context => Guarded(
+                context,
+                async workspace => {
+                    int removed = _lifecycles(workspace).Prune();
+                    string servers = await Task.Run(() => ShutDownBuildServers(workspace));
+                    string records = removed > 0 ? $"Removed {Count(removed, "record", "records")} of hosts that are gone. " : "";
+                    string message = records + servers;
+                    Note(message);
+                    await Write(context, new MessageJson(message), Json.MessageJson);
+                }));
+
+        app.MapGet(
+            "/api/projects",
+            context => Guarded(
+                context,
+                async workspace => {
+                    string project = context.Request.Query["project"].ToString();
+                    CatalogEntry entry = workspace.Entries.FirstOrDefault(e => PathUtil.SamePath(e.ProjectFile, project)) ??
+                        throw new HostNotFoundException("That project is not in the catalog. Scan again if it is new.");
+                    IReadOnlyList<RunningHost> all =
+                        await workspace.RunningAsync(all: true, health: false, cancellation: context.RequestAborted);
+                    IReadOnlyList<RunningHost> running =
+                        [.. all.Where(h => h.Entry is not null && PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))];
+                    GitSummary? git = await Task.Run(() => GitSummary.Read(entry.Repo, workspace.Runner));
+                    IReadOnlyList<LogFile> logs = new LogLocator(workspace.Paths.LogDir).Find(entry.Name, entry, running.FirstOrDefault());
+                    await Write(
+                        context,
+                        new ProjectJson(
+                            entry.Name,
+                            entry.ProjectFile,
+                            entry.Framework,
+                            entry.Repo,
+                            git is null ? null : new GitJson(git.Branch, git.Changes, git.Last),
+                            [.. entry.Profiles.Select(p => new ProfileJson(p.Name, p.Urls, p.Environment))],
+                            entry.Ports,
+                            [.. OrchardTenantReader.Read(entry.ProjectDir).Select(d => new DatabaseJson(d.Tenant, d.Provider, d.Database))],
+                            [.. logs.Select(l => new LogFileJson(l.Path, SourceName(l.Source), l.LastWrite))],
+                            entry.Settings?.Key,
+                            entry.Settings?.ConfigFile,
+                            [.. running.Select(h => h.Pid)],
+                            workspace.Config.Protected.Any(p =>
+                                !string.IsNullOrWhiteSpace(p.Path) && PathUtil.IsSameOrUnder(entry.ProjectDir, p.Path!))),
+                        Json.ProjectJson);
+                }));
+
+        app.MapGet(
+            "/api/ports/free",
+            context => Guarded(
+                context,
+                async workspace =>
+                    await Write(
+                        context,
+                        [.. PortAllocator.FindFree(workspace.Config, workspace.Ports.Listeners(), workspace.Entries)
+                            .Select(b => new PortBlockJson(b.First, b.Last, b.HttpUrl, b.HttpsUrl, b.ApplicationUrl))],
+                        Json.IReadOnlyListPortBlockJson)));
+    }
+
+    private static string Count(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
+
+    /// <summary>As 'orihosts tidy' does, but a running build keeps its servers rather than being broken.</summary>
+    private static string ShutDownBuildServers(HostWorkspace workspace)
+    {
+        IReadOnlyDictionary<int, ProcessInfo> processes = workspace.Processes.Snapshot();
+        IReadOnlyList<BuildServer> servers = BuildServers.Find(processes);
+        if (servers.Count == 0) {
+            return "No build server was running.";
+        }
+
+        if (BuildServers.BuildsRunning(processes).Count > 0) {
+            return "The build servers were kept: a build is running.";
+        }
+
+        BuildServers.Shutdown(workspace.Runner, workspace.Processes, workspace.Killer);
+        return $"Shut down {Count(servers.Count, "build server", "build servers")}, about {servers.Sum(s => s.MemoryMb)} MB.";
+    }
+
+    /// <summary>Builds a repository's projects one after another, stopping at the first that fails. Runs after the request ended.</summary>
+    private async Task BuildAsync(string repoFile, IReadOnlyList<string> keys)
+    {
+        try {
+            using HostWorkspace workspace = _workspaces();
+            RepoView repo = workspace.Catalog.Get(workspace.Config).Repos.First(r => PathUtil.SamePath(r.File, repoFile));
+            string dotnet = DotnetLocator.Find();
+            foreach (string key in keys) {
+                CatalogEntry entry = workspace.HostsOf(repo).FirstOrDefault(e => e.Settings!.Key == key) ??
+                    throw new ConfigException($"host '{key}' has no project.");
+                Note($"Building {entry.Name}.");
+                CommandResult result = await Task.Run(() => workspace.Runner.Run(
+                    dotnet,
+                    ["build", entry.ProjectFile, "-nologo"],
+                    entry.ProjectDir,
+                    TimeSpan.FromMinutes(10)));
+                if (!result.Succeeded) {
+                    string? error = (result.Output + "\n" + result.Error)
+                        .Split('\n')
+                        .Select(l => l.Trim())
+                        .FirstOrDefault(l => l.Contains(": error ", StringComparison.Ordinal));
+                    Note(
+                        $"{entry.Name} did not build{(error is null ? $" (exit {result.ExitCode})" : $": {Redactor.Redact(error).Value}")}",
+                        "error");
+                    return;
+                }
+
+                Note($"Built {entry.Name}.");
+            }
+        }
+        catch (Exception e) when (e is HostNotFoundException or ConfigException or UsageException or InvalidOperationException) {
+            Note(e.Message, "error");
+        }
+        finally {
+            Interlocked.Exchange(ref _building, 0);
+        }
     }
 
     private static string Version() =>
@@ -389,8 +569,8 @@ public sealed class DashboardServer : IAsyncDisposable
             [.. e.Profiles.Select(p => p.Name)],
             e.Settings?.Key,
             e.Settings?.ConfigFile,
-            hosts.Any(h => h.Kind == HostKind.Dev && h.Entry is not null && PathUtil.SamePath(h.Entry.ProjectFile, e.ProjectFile)),
-            config.Protected.Any(p => !string.IsNullOrWhiteSpace(p.Path) && PathUtil.IsSameOrUnder(e.ProjectDir, p.Path!))))
+            hosts.Any(h => RunsFrom(h, e)),
+            IsProtected(config, e, hosts)))
             .ToList();
         var repos = snapshot.Repos.Select(r => new RepoJson(
             r.File,
@@ -409,6 +589,15 @@ public sealed class DashboardServer : IAsyncDisposable
             config.Dashboard.AllowForce);
     }
 
+    /// <summary>A project in a protected folder, or one that runs now as a protected host (one known by its ports).</summary>
+    private static bool IsProtected(UserConfig config, CatalogEntry entry, IReadOnlyList<RunningHost> hosts) =>
+        config.Protected.Any(p => !string.IsNullOrWhiteSpace(p.Path) && PathUtil.IsSameOrUnder(entry.ProjectDir, p.Path!)) ||
+        hosts.Any(h => h.Protected && RunsFrom(h, entry));
+
+    /// <summary>Whether a running host is this catalog project, protected or not.</summary>
+    private static bool RunsFrom(RunningHost host, CatalogEntry entry) =>
+        host.Entry is not null && PathUtil.SamePath(host.Entry.ProjectFile, entry.ProjectFile);
+
     private static async Task<RunningHost> HostAsync(HostWorkspace workspace, HttpContext context, bool health)
     {
         int pid = int.Parse((string)context.Request.RouteValues["pid"]!, System.Globalization.CultureInfo.InvariantCulture);
@@ -421,7 +610,7 @@ public sealed class DashboardServer : IAsyncDisposable
         return host;
     }
 
-    private static async Task<string?> LogFileAsync(HostWorkspace workspace, HttpContext context)
+    private static async Task<IReadOnlyList<LogFile>> LogFilesAsync(HostWorkspace workspace, HttpContext context)
     {
         string name = context.Request.Query["name"].ToString();
         if (string.IsNullOrWhiteSpace(name)) {
@@ -431,15 +620,21 @@ public sealed class DashboardServer : IAsyncDisposable
         RunningHost? running =
             (await workspace.RunningAsync(name, all: true, health: false, cancellation: context.RequestAborted)).FirstOrDefault();
         CatalogEntry? entry = running?.Entry ?? workspace.FindEntries(name).FirstOrDefault();
-        IReadOnlyList<LogFile> files = new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? name, entry, running);
-        string source = context.Request.Query["source"].ToString();
-        LogFile? file = source switch {
-            "errors" => files.FirstOrDefault(f => f.Source == LogSource.CapturedErrors),
-            "app" => files.FirstOrDefault(f => f.Source == LogSource.App),
-            _ => files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault(),
-        };
-        return file?.Path;
+        return new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? name, entry, running);
     }
+
+    /// <summary>The log asked for: errors, the app's own, or else the captured output (or whatever there is).</summary>
+    private static LogFile? Pick(IReadOnlyList<LogFile> files, string source) => source switch {
+        "errors" => files.FirstOrDefault(f => f.Source == LogSource.CapturedErrors),
+        "app" => files.FirstOrDefault(f => f.Source == LogSource.App),
+        _ => files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault(),
+    };
+
+    private static string SourceName(LogSource source) => source switch {
+        LogSource.CapturedErrors => "errors",
+        LogSource.App => "app",
+        _ => "output",
+    };
 
     /// <summary>The dashboard acts on protected hosts only when the user config allows it and the page asked for it.</summary>
     private static bool MayForce(HostWorkspace workspace, bool asked) => asked && workspace.Config.Dashboard.AllowForce;

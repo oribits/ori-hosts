@@ -14,12 +14,18 @@ hosts keep running. The port is `dashboard.port` in the [user config](user-confi
 
 | Page | What it shows |
 |---|---|
-| Hosts | Counts of the hosts running, healthy and needing attention, and the memory they use. The running hosts with health, address, pid, uptime, memory and kind, each with Restart and Stop. Below them, every repository with an `orihosts.json`, with Up and Down buttons for all its hosts and for each group, and the dashboard's recent activity. |
-| A host | Opened from its name: its address, pid, kind and profile, start time, what started it, memory and threads, project, program and masked command line. Below, its captured output: the last 400 lines, then new lines as they are written. |
-| Catalog | The projects that can be started, with a filter by name or path, a Start button for each, and Scan again. Press `/` on any page to filter, Esc to clear. |
-| Ports | Every port that something listens on, with the process and the host it belongs to. A port open on every network interface is marked. |
-| Doctor | The [`doctor`](troubleshooting.md#doctor) report, problems first, with counts, the time it last checked, and Check again. Check again looks at hosts, ports and tools again; it does not rescan the catalog (Scan again on the Catalog page does). |
-| Config | The user config and each `orihosts.json` in effect, read-only, with values that look like secrets masked, and any problems found in them. |
+| Hosts | Counts of the hosts running, healthy and needing attention, and the memory they use. The running hosts with pid, health, address, uptime, memory and kind, each with Restart and Stop; a search by name, pid or port; and Stop all. A protected host is marked. Below them, every repository with an `orihosts.json`, with Up, Down and Build for all its hosts and for each group, and the dashboard's recent activity. |
+| A host | Opened from its name: its address, pid, kind and profile, start time, what started it, memory and threads, project, program and masked command line, with Restart, Stop and End now. Below, its output: the last 400 lines, then new lines as they are written. When the host has them, a switch shows its error stream or the app's own log instead. |
+| Catalog | The projects that can be started, with a search by name or path, Start for each (and a button beside it to pick the launch profile or watch for changes), and Scan again. |
+| A project | Opened from its name in the catalog, as `orihosts info` tells it: project, framework, repository with branch and last commit, ports, its `orihosts.json`, launch profiles, databases and log files. |
+| Ports | Every port that something listens on, with the process and the host it belongs to, and a search. A port open on every network interface is marked. Above them, the next free block of ports, as `orihosts newport` finds it, with its `applicationUrl` line to copy. |
+| Doctor | The [`doctor`](troubleshooting.md#doctor) report, problems first, with counts and the time it last checked. A command a finding suggests is set apart, and where the dashboard can do it there is a button beside the finding (Tidy, Scan again). Tidy and Check again are also at the top. Check again looks at hosts, ports and tools again; it does not rescan the catalog. |
+| Config | The user config and each `orihosts.json` in effect, read-only, with values that look like secrets masked, and any problems found in them. A file without problems is marked Valid. |
+
+Press `/` to search the page you are on (on a page without a search, it opens the catalog's), and Esc to clear it.
+
+If the dashboard stops while a page is open, or the page holds the link of an earlier run, the page says so and
+how to get back: run `orihosts dashboard` again and open the link it prints.
 
 ![A host's page: its details and its output, streaming](../images/dashboard-host.png)
 
@@ -39,7 +45,14 @@ What the buttons do:
 
 - Start uses the launch profile and watch setting from `orihosts.json`, as `orihosts start` with no options does.
   It returns at once, without waiting for the host to answer; the host list shows it when it runs.
-- Stop asks the host to finish, as `orihosts stop` does.
+- Start with options (the button beside Start) asks for the launch profile and whether to watch for changes, as
+  `--launch-profile` and `--watch` do.
+- Stop asks the host to finish, as `orihosts stop` does: Ctrl+C for a host orihosts started, then, after
+  `stop.graceSec` (10 seconds), it ends whatever is left.
+- End now ends the host at once, without asking, as `orihosts stop --now` does. It asks for confirmation first,
+  since work under way is cut off.
+- Stop all stops every running host but the protected ones, as `orihosts killall` does, after a confirmation that
+  lists them.
 - A protected host's buttons are off unless the user config has `"dashboard": { "allowForce": true }`. With it,
   the action asks for confirmation in a side panel first.
 - Restart stops the host and starts it again with the same profile and watch setting. Like `orihosts restart`, it
@@ -47,6 +60,10 @@ What the buttons do:
 - Up starts the repository's hosts in dependency order, each once the one before is up. It stops at the first host
   that does not come up, and the activity list says which hosts were not started.
 - Down stops the repository's hosts that run from a catalog project, dependants first.
+- Build runs `dotnet build` for the repository's hosts, one after another, as `orihosts build` does. The activity
+  list says when each is built, or the first error. A host that runs holds its files, so stop it before building.
+- Tidy shuts down idle build servers and forgets hosts that are gone, as `orihosts tidy` does. If a build is
+  running it keeps the build servers rather than break it.
 
 The output on a host's page is masked the same way `orihosts logs` masks it. The dashboard has no way to show it
 unmasked.
