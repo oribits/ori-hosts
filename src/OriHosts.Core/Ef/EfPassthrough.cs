@@ -57,7 +57,7 @@ public sealed class EfPassthrough
                 touches = true;
                 break;
             default:
-                throw new HostNotFoundException(Usage);
+                throw new UsageException(Usage);
         }
 
         RepoEf? ef = entry.Settings?.Ef;

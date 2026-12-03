@@ -13,7 +13,7 @@ code `1`; warnings do not.
 
 | Section | Finding | Level | What to do |
 |---|---|---|---|
-| Hosts | How many hosts run and how many projects are in the catalog. | ok | |
+| Hosts | How many hosts run, counted as `list` counts them, and how many projects are in the catalog. .NET apps that listen outside the roots are counted apart. | ok | |
 | Hosts | A protected host is not running. | problem | Start it: `orihosts start <name> --force`. |
 | Hosts | A protected host runs but does not answer as up. | warning | `orihosts logs <name>`. |
 | Hosts | A host answers with an error, slowly, or not at all. | warning | `orihosts logs <name>`. |

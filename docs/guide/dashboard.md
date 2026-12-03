@@ -8,6 +8,8 @@ orihosts dashboard [--port 7390] [--no-open]
 your browser (`--no-open` prints the link only). It runs for as long as the command does: Ctrl+C ends it, and the
 hosts keep running. The port is `dashboard.port` in the [user config](user-config.md#dashboard), 7390 by default.
 
+![The Hosts page: two running hosts with health, and the repository's up and down buttons](../images/dashboard-hosts.png)
+
 ## Pages
 
 | Page | What it shows |
@@ -18,6 +20,8 @@ hosts keep running. The port is `dashboard.port` in the [user config](user-confi
 | Ports | Every port that something listens on, with the process and the host it belongs to. A port open on every network interface is marked. |
 | Doctor | The [`doctor`](troubleshooting.md#doctor) report, with Check again. |
 | Config | The user config and each `orihosts.json` in effect, read-only, with values that look like secrets masked, and any problems found in them. |
+
+![A host's page: its details and its output, streaming](../images/dashboard-host.png)
 
 The Hosts, Catalog and host pages update by themselves: the page receives the whole state every three seconds. The
 config files are read again each time, so edits show without a restart.

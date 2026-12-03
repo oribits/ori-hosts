@@ -12,10 +12,15 @@ internal sealed class SummaryCheck : ICheck
 {
     public IEnumerable<Finding> Run(DoctorContext context)
     {
+        // The count is the one 'list' shows; the checks below also look at .NET apps outside the roots.
+        int managed = context.Hosts.Count(h => context.ManagedPids?.Contains(h.Pid) ?? true);
+        int others = context.Hosts.Count - managed;
+        int count = context.Catalog.Entries.Count;
+        string beyond = others == 0 ? "" : $" {others} more outside the roots (see 'list --all').";
         yield return new Finding(
             Section.Hosts,
             Severity.Ok,
-            $"{context.Hosts.Count} running, {context.Catalog.Entries.Count} projects in the catalog.");
+            $"{managed} running, {count} {(count == 1 ? "project" : "projects")} in the catalog.{beyond}");
     }
 }
 

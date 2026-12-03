@@ -5,6 +5,7 @@ using OriHosts.Core.Tests;
 using OriHosts.Dashboard;
 using OriHosts.Launch;
 using OriHosts.Lifecycle;
+using OriHosts.Platform;
 
 namespace OriHosts.IntegrationTests;
 
@@ -211,6 +212,19 @@ public sealed class DashboardTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains("Shop__ApiKey", body);
         Assert.DoesNotContain("made-up-key-123", body);
+    }
+
+    [Fact]
+    public async Task The_doctor_counts_the_hosts_the_list_shows_and_says_how_many_run_elsewhere()
+    {
+        _temp.Write(Path.Combine("elsewhere", "Other.Web.runtimeconfig.json"), "{}");
+        Run(43, _temp.PathTo("elsewhere", "Other.Web.exe"));
+        _ports.Open.Add(new Listener(43, 7999, "127.0.0.1"));
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/doctor"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("2 running, 1 project in the catalog. 1 more outside the roots", body);
     }
 
     [Fact]

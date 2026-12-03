@@ -314,6 +314,29 @@ public sealed class EfCliTests : IDisposable
     }
 
     [Fact]
+    public async Task A_command_ef_does_not_have_and_a_name_that_fits_two_hosts_are_usage_errors()
+    {
+        Assert.Equal(ExitCodes.Usage, await RunAsync("ef", "api", "scaffold"));
+        Assert.Equal(ExitCodes.Usage, await RunAsync("ef", "Shop", "migrations", "list"));
+
+        Assert.Empty(_runner.Calls);
+        Assert.Contains("matches several projects", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_repository_file_that_cannot_be_read_is_named_when_its_host_is_asked_for()
+    {
+        File.WriteAllText(
+            Path.Combine(_repo, RepoConfig.FileName),
+            "{ \"hosts\": { \"api\": { \"project\": \"src/Shop.Api\", \"port\": 1 } } }");
+
+        Assert.Equal(ExitCodes.Usage, await RunAsync("ef", "api", "update"));
+
+        Assert.Contains("orihosts.json cannot be used", _screen.ToString());
+        Assert.Contains("port", _screen.ToString());
+    }
+
+    [Fact]
     public async Task A_dry_run_shows_the_command_and_runs_nothing()
     {
         Assert.Equal(ExitCodes.Ok, await RunAsync("ef", "api", "update", "--dry-run"));

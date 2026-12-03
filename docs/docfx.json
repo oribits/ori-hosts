@@ -18,13 +18,13 @@
       "_appTitle": "orihosts",
       "_appLogoPath": "images/logo.svg",
       "_appFaviconPath": "images/logo.svg",
-      "_appFooter": "orihosts, by OriBits",
+      "_appFooter": "orihosts, by Ori Bits LLC",
       "_enableSearch": true,
       "_disableContribution": true,
       "_disableBreadcrumb": true
     },
     "sitemap": {
-      "baseUrl": "https://oribits.github.io/ori-devhosts/"
+      "baseUrl": "https://oribits.github.io/ori-hosts/"
     }
   }
 }

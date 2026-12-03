@@ -34,7 +34,11 @@ public sealed record DoctorContext(
     IReadOnlyList<RunState> States,
     ICommandRunner Runner,
     IProcessKiller Killer,
-    DateTime Now);
+    DateTime Now)
+{
+    /// <summary>The hosts 'list' shows without --all: under the roots, or protected. Null when every host is one.</summary>
+    public IReadOnlySet<int>? ManagedPids { get; init; }
+}
 
 public interface ICheck
 {

@@ -76,24 +76,24 @@ The guard narrows what an update can reach. It cannot prove what EF will do. Rea
 ## SQL Server LocalDB
 
 `orihosts` never creates a database, and `ef.guard.requireFile` makes sure an update cannot create one either. With
-SQL Server LocalDB, create the database yourself where you want its files, and name the file in the connection
-string so nothing falls back to LocalDB's default folder in your user profile:
+SQL Server LocalDB, a database created without a file name gets its files in LocalDB's default folder, your user
+profile (`%USERPROFILE%`):
 
 ```sql
-CREATE DATABASE ShopDev
-ON     (NAME = ShopDev,     FILENAME = 'C:\Data\LocalDB\ShopDev.mdf')
-LOG ON (NAME = ShopDev_log, FILENAME = 'C:\Data\LocalDB\ShopDev_log.ldf');
+CREATE DATABASE ShopDev;
 ```
 
 ```text
-Server=(localdb)\MSSQLLocalDB;Database=ShopDev;AttachDbFilename=C:\Data\LocalDB\ShopDev.mdf;Trusted_Connection=True
+Server=(localdb)\MSSQLLocalDB;Database=ShopDev;Trusted_Connection=True
 ```
 
 ```json
 "ef": {
   "context": "ShopDbContext",
-  "guard": { "database": "ShopDev", "requireFile": "C:\\Data\\LocalDB\\ShopDev.mdf" }
+  "guard": { "database": "ShopDev", "requireFile": "C:\\Users\\you\\ShopDev.mdf" }
 }
 ```
+
+`requireFile` takes no environment variables: write the full path, or one relative to the folder of `orihosts.json`.
 
 With `requireFile` set, `orihosts ef api update` refuses to run until `ShopDev.mdf` exists.

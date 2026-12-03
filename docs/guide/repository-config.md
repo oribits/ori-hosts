@@ -43,7 +43,7 @@ such as a worker with no `launchSettings.json`.
       "ef": {
         "context": "ShopDbContext",
         "migrationsProject": "src/Shop.Data/Shop.Data.csproj",
-        "guard": { "database": "ShopDev", "requireFile": "C:\\Data\\LocalDB\\ShopDev.mdf" }
+        "guard": { "database": "ShopDev", "requireFile": "C:\\Users\\you\\ShopDev.mdf" }
       }
     },
     "web": {

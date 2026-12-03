@@ -520,7 +520,7 @@ public sealed class DashboardServer : IAsyncDisposable
                 Note($"{entry.Name} is {(result.Outcome == StartupOutcome.Up ? "up" : "running")}.");
             }
         }
-        catch (Exception e) when (e is HostRefusedException or HostNotFoundException or ConfigException) {
+        catch (Exception e) when (e is HostRefusedException or HostNotFoundException or ConfigException or UsageException) {
             Note(e.Message, "error");
         }
     }
@@ -592,7 +592,7 @@ public sealed class DashboardServer : IAsyncDisposable
     }
 
     private static int? StatusFor(Exception e) => e switch {
-        BadRequestException or ConfigException => StatusCodes.Status400BadRequest,
+        BadRequestException or ConfigException or UsageException => StatusCodes.Status400BadRequest,
         HostNotFoundException => StatusCodes.Status404NotFound,
         HostRefusedException => StatusCodes.Status409Conflict,
         _ => null,

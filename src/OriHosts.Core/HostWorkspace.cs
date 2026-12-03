@@ -12,6 +12,12 @@ using OriHosts.Tools;
 namespace OriHosts;
 
 /// <summary>A name that matched nothing, or too much.</summary>
+/// <summary>What was asked for cannot be acted on as written: a name that fits several, a command that does not exist.</summary>
+public sealed class UsageException : Exception
+{
+    public UsageException(string message) : base(message) { }
+}
+
 public sealed class HostNotFoundException : Exception
 {
     public HostNotFoundException(string message) : base(message) { }
@@ -108,6 +114,7 @@ public sealed class HostWorkspace : IDisposable
     {
         DiscoveryInput snapshot = TakeSnapshot();
         IReadOnlyList<RunningHost> hosts = Discovery.Discover(snapshot, all: true);
+        var managed = Discovery.Discover(snapshot).Select(h => h.Pid).ToHashSet();
         await Probe.CheckAsync(hosts, TimeSpan.FromMilliseconds(Config.Health.TimeoutMs), cancellation).ConfigureAwait(false);
         return new DoctorContext(
             Config,
@@ -118,7 +125,7 @@ public sealed class HostWorkspace : IDisposable
             snapshot.Started,
             Runner,
             Killer,
-            DateTime.Now);
+            DateTime.Now) { ManagedPids = managed };
     }
 
     /// <summary>Names for completion, from what is already on disk: never scans, never looks at processes.</summary>
@@ -182,12 +189,22 @@ public sealed class HostWorkspace : IDisposable
 
         IReadOnlyList<CatalogEntry> found = FindEntries(nameOrPath);
         return found.Count switch {
-            0 => throw new HostNotFoundException(
-                $"No project in the catalog matches '{nameOrPath}'. Try 'orihosts catalog', or 'orihosts scan' if it is new."),
+            0 => throw NothingMatches(nameOrPath),
             1 => found[0],
-            _ => throw new HostNotFoundException(
+            _ => throw new UsageException(
                 $"'{nameOrPath}' matches several projects: {string.Join(", ", found.Select(f => f.Name))}. Be more specific."),
         };
+    }
+
+    /// <summary>A name nothing answers to. A repository file that cannot be read is the likely reason, so it is named.</summary>
+    private Exception NothingMatches(string name)
+    {
+        if (CurrentRepo is { Problems: [var problem, ..] }) {
+            return new ConfigException($"No host is named '{name}': this repository's orihosts.json cannot be used. {problem}");
+        }
+
+        return new HostNotFoundException(
+            $"No project in the catalog matches '{name}'. Try 'orihosts catalog', or 'orihosts scan' if it is new.");
     }
 
     /// <summary>

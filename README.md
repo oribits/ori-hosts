@@ -14,7 +14,9 @@ orihosts logs api -f     follow a host's output
 orihosts dashboard       the same in a browser
 ```
 
-Full documentation: <https://oribits.github.io/ori-devhosts/>
+![The dashboard's Hosts page: two running hosts with health, and the repository's up and down buttons](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-hosts.png)
+
+Full documentation: <https://oribits.github.io/ori-hosts/>
 
 ## Requirements
 
@@ -140,6 +142,8 @@ projects, such as which host depends on which: it prints those as notes and leav
 orihosts dashboard [--port 7390] [--no-open]
 ```
 
+![A host's page in the dashboard: its details and its output, streaming](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-host.png)
+
 It shows the running hosts with live health, a host's details with its output streaming, the repositories with
 *up* and *down*, the catalog, the listening ports, the doctor's report and the config files. Hosts can be started,
 stopped and restarted from it. It runs until you press Ctrl+C; the hosts keep running.
@@ -187,15 +191,16 @@ unchanged.
 4. orihosts runs `dotnet ef dbcontext info --json` and compares the database name it reports with
    `ef.guard.database`. A different name, a failed call or an answer without a name is refused.
 
-orihosts never creates a database. With SQL Server LocalDB, name the files in the connection string so they are
-not created in LocalDB's default folder:
+orihosts never creates a database. With SQL Server LocalDB, a database created without a file name gets its files
+in LocalDB's default folder, your user profile (`%USERPROFILE%`). `requireFile` can name that file, so an update
+runs only once the database exists:
 
 ```
-Server=(localdb)\MSSQLLocalDB;Database=ShopDev;AttachDbFilename=D:\Data\LocalDB\ShopDev.mdf;Trusted_Connection=True
+Server=(localdb)\MSSQLLocalDB;Database=ShopDev;Trusted_Connection=True
 ```
 
 ```json
-"ef": { "context": "ShopDbContext", "guard": { "database": "ShopDev", "requireFile": "D:\\Data\\LocalDB\\ShopDev.mdf" } }
+"ef": { "context": "ShopDbContext", "guard": { "database": "ShopDev", "requireFile": "C:\\Users\\you\\ShopDev.mdf" } }
 ```
 
 The guard checks which database a command targets. It does not check what a migration does: read it before you

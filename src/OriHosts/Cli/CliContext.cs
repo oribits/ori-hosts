@@ -88,6 +88,10 @@ public sealed class CliContext : IDisposable
             Error(e.Message);
             return ExitCodes.Failed;
         }
+        catch (UsageException e) {
+            Error(e.Message);
+            return ExitCodes.Usage;
+        }
         catch (HostRefusedException e) {
             Error(e.Message);
             return ExitCodes.Refused;

@@ -14,7 +14,8 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <InvariantGlobalization>true</InvariantGlobalization>
     <Version>0.1.0</Version>
-    <Authors>OriBits</Authors>
+    <Authors>Ori Bits LLC</Authors>
+    <Company>Ori Bits LLC</Company>
     <Product>orihosts</Product>
   </PropertyGroup>
 

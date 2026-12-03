@@ -56,7 +56,7 @@ Commands that take a `<name>` accept the name of a catalog project, a protected 
   A name that is exactly a known host's picks only that host and its worktree copies, so `shop` never reaches
   `shop-prod`.
 - Where a command acts on one host or project and the name matches several, it stops and lists them. Be more
-  specific, or type the full name.
+  specific, or type the full name. The exit code is `2`.
 
 `start`, `build` and `ef` also accept the path of a project file, or of a folder that holds one. That project does
 not have to be in the catalog.
@@ -80,7 +80,7 @@ letters only.
 |---|---|
 | `0` | Done. Also when there was nothing to do, such as stopping a host that is not running. |
 | `1` | Failed: a host did not start or stop, a build failed, a name matched nothing, `doctor` found a problem. |
-| `2` | Usage or config error: no host named, several running hosts matched where one was wanted, an invalid config file, a `${NAME}` that is not set. |
+| `2` | Usage or config error: no host named, a name that matches several hosts or projects where one was wanted, an `ef` command it does not have, an invalid config file, a `${NAME}` that is not set. |
 | `3` | Refused: a protected host without `--force`, a port already taken, a guard said no, a file that already exists. |
 | `4` | Still starting when the wait ended. The host keeps going. |
 
