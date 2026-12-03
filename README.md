@@ -276,3 +276,8 @@ dotnet run --project src/OriHosts -- list
 - Fixtures, samples and docs use made-up names only. To check them against words that must never be committed,
   list those words one per line in `tests/fixture-denylist.local.txt` (git-ignored).
 - The documentation site is in `docs/` (DocFX).
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 Ori Bits LLC. You may use, copy, change and share it, commercially too, as long as
+the license and copyright notice go with it. Contributions are welcome and are taken under the same license.

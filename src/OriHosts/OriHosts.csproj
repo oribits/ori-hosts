@@ -16,6 +16,7 @@
     <Description>Manage local .NET app hosts: list, start, stop, inspect and watch console and web apps from one tool.</Description>
     <PackageTags>dotnet-tool;hosts;processes;dashboard;msbuild;efcore;developer-tools</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://oribits.github.io/ori-hosts/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/oribits/ori-hosts</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
