@@ -187,7 +187,10 @@ projects, such as which host depends on which: it prints those as notes and leav
 
 `start`, `stop`, `restart`, `up`, `down`, `build`, `killall`, `tidy`, `clean`, `init` and `ef` take `--dry-run`: they print what they would do and do nothing.
 
-`start`, `stop`, `restart`, `up`, `down` and `build` also take `--json`: standard output then holds one document with each host's outcome (`started`, `build-failed`, `skipped`, `stopped`, `built`, …), its address, log and, for a failed start or build, the build errors with file and line. What they print as they go moves to standard error.
+`start`, `stop`, `restart`, `up`, `down` and `build` also take `--json`: standard output then holds one document
+with each host's outcome (`started`, `build-failed`, `skipped`, `stopped`, `built`, …), its address, log
+and, for a failed start or build, the build errors with file and line. What they print as they go moves to
+standard error.
 
 | Exit code | Meaning |
 |---|---|
@@ -196,6 +199,18 @@ projects, such as which host depends on which: it prints those as notes and leav
 | 2 | Usage or config error, such as a command line that cannot be read. |
 | 3 | Refused: a protected host without `--force`, a guard, a port already taken, a file that already exists. |
 | 4 | The host was still starting when the wait ended. |
+
+## With a coding agent
+
+```
+orihosts init --agent    # once per repository: points CLAUDE.md and AGENTS.md to the guide
+orihosts agent           # the guide the agent reads, for the version installed
+```
+
+A coding agent such as Claude Code then runs the repository's apps with orihosts instead of `dotnet run`: it
+starts a host and waits until it answers, reads the build errors and the log after each change, works on its own
+copy in a worktree, and stops what it started. See
+[Coding agents](https://oribits.github.io/ori-hosts/guide/coding-agents.html).
 
 ## Dashboard
 

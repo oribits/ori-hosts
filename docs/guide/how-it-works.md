@@ -37,6 +37,10 @@ Each app gets a name and a kind:
 
 When more than one applies, `protected` wins over `instance`, and `instance` over `dev` or `worktree`.
 
+Its address comes from the launch profile whose ports it listens on, https first. Its launcher is the outermost
+`dotnet run` or `dotnet watch` above it; stopping a host also ends that launcher, so `dotnet watch` does not start
+it again.
+
 A worktree is a copy of a repository that a coding agent works in, at `<repository>\.claude\worktrees\<tree>\`.
 An app that runs from one is a `worktree` host, even when the project sits at the repository's root and the copy is
 therefore inside the main project's folder. It is a host of its own: its project file and launch settings are the
@@ -47,10 +51,6 @@ worktree (it skips folders whose name starts with a dot); when a command runs in
 repository's projects are added to the catalog for that command only, and nothing about them is written to the
 cache. A host started before worktree hosts had names of their own keeps the name it was started by until it
 stops.
-
-Its address comes from the launch profile whose ports it listens on, https first. Its launcher is the outermost
-`dotnet run` or `dotnet watch` above it; stopping a host also ends that launcher, so `dotnet watch` does not start
-it again.
 
 A host `orihosts` started is listed before there is an app to find: while it builds, after its first build failed
 under watch, and while `dotnet watch` waits for a file to change after the app ended. It is found through its
