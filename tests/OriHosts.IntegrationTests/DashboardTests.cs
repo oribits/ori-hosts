@@ -33,7 +33,7 @@ public sealed class DashboardTests : IAsyncLifetime
         _paths = AppPaths.UnderHome(_temp.PathTo("home"));
         _temp.CreateFolder(Path.Combine("code", "shop", ".git"));
         _temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7811");
-        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
+        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.runtimeconfig.json"), "{}");
         _temp.Write(Path.Combine("prod", "Shop.Web.runtimeconfig.json"), "{}");
         _temp.Write(
             Path.Combine("code", "shop", RepoConfig.FileName),
@@ -43,7 +43,7 @@ public sealed class DashboardTests : IAsyncLifetime
         _config.Protected.Add(new ProtectedHostConfig { Name = "shop-prod", Path = _temp.PathTo("prod"), Note = "Hands off." });
         UserConfigLoader.Save(_config, _paths.UserConfigFile);
 
-        Run(41, _temp.PathTo("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.exe"));
+        Run(41, _temp.PathTo("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.exe"));
         Run(42, _temp.PathTo("prod", "Shop.Web.exe"));
     }
 

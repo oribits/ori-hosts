@@ -11,6 +11,10 @@ namespace OriHosts.IntegrationTests;
 [Trait("Category", "EndToEnd")]
 public sealed class EndToEndTests : IDisposable
 {
+    /// <summary>The target framework of this build, such as net11.0: the name of the folder this test runs from, as
+    /// every project of the repository targets the same one (Directory.Build.props).</summary>
+    private static readonly string Framework = new DirectoryInfo(AppContext.BaseDirectory).Name;
+
     private readonly TempFolder _temp = new();
     private readonly string _repo;
     private readonly string _tool;
@@ -31,7 +35,7 @@ public sealed class EndToEndTests : IDisposable
             "OriHosts",
             "bin",
             configuration,
-            "net10.0",
+            Framework,
             OperatingSystem.IsWindows() ? "orihosts.exe" : "orihosts");
     }
 
@@ -196,10 +200,10 @@ public sealed class EndToEndTests : IDisposable
         _temp.Write(Path.Combine("acme", "Program.cs"), "var app = WebApplication.Create(args)\napp.Run();\n");
         string project = _temp.Write(
             Path.Combine("acme", "Acme.Broken.csproj"),
-            """
+            $"""
             <Project Sdk="Microsoft.NET.Sdk.Web">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>{Framework}</TargetFramework>
                 <ImplicitUsings>enable</ImplicitUsings>
               </PropertyGroup>
             </Project>

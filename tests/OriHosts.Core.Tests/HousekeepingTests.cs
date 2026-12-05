@@ -226,7 +226,7 @@ public class DoctorTests
         processes.Add(30, sdkDotnet, "dotnet watch --non-interactive run");
         processes.Add(31, sdkDotnet, $"dotnet {watchDll} --non-interactive run", parent: 30);
         processes.Add(32, sdkDotnet, "dotnet run --no-build -e DOTNET_WATCH=1", parent: 31);
-        processes.Add(33, @"C:\Code\shop\bin\Debug\net10.0\Shop.exe", parent: 32);
+        processes.Add(33, @"C:\Code\shop\bin\Debug\net11.0\Shop.exe", parent: 32);
 
         // billing builds: its host is the dotnet watch, and the dotnet-watch.dll under it has no app yet.
         processes.Add(40, sdkDotnet, "dotnet watch --non-interactive run");

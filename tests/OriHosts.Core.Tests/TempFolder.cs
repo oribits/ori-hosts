@@ -48,7 +48,7 @@ public sealed class TempFolder : IDisposable
             """);
         return Write(
             Path.Combine(relativeFolder, project + ".csproj"),
-            """<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>""");
+            """<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""");
     }
 
     public void Dispose()

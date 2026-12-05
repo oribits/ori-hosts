@@ -210,11 +210,11 @@ public class WatchOutputTests
     [InlineData("dotnet watch ⌚ Process crashed and will be relaunched on file change", WatchEvent.Waiting)]
     [InlineData("dotnet watch 🔥 C# and Razor changes applied in 1799ms.", WatchEvent.Started)]
     [InlineData("dotnet watch 🔥 Hot reload session started.", WatchEvent.Started)]
-    [InlineData("dotnet watch ⌚ [Shop.Web (net10.0)] Restarted", WatchEvent.Started)]
+    [InlineData("dotnet watch ⌚ [Shop.Web (net11.0)] Restarted", WatchEvent.Started)]
     [InlineData("dotnet watch : Started", WatchEvent.Started)]
     [InlineData("dotnet watch ⌚ No managed code changes to apply.", WatchEvent.Started)]
     [InlineData("dotnet watch ⌚ Waiting for changes", null)]
-    [InlineData("dotnet watch ⌚ [Shop.Web (net10.0)] Exited", null)]
+    [InlineData("dotnet watch ⌚ [Shop.Web (net11.0)] Exited", null)]
     [InlineData("dotnet watch 🔥 Restart is needed to apply the changes.", null)]
     [InlineData("dotnet watch ❌ D:\\x\\shop\\Program.cs(1,44): error CS1002: ; expected", null)]
     [InlineData("dotnet watch 🔥 Hot reload enabled. For a list of supported edits, see https://aka.ms/dotnet/hot-reload.", null)]
@@ -239,7 +239,7 @@ public class WatchOutputTests
             "",
             "  Determining projects to restore...",                              // 6: the build after the fix
             "  All projects are up-to-date for restore.",
-            "dotnet watch ⌚ [Shop.Web (net10.0)] Exited",
+            "dotnet watch ⌚ [Shop.Web (net11.0)] Exited",
             "dotnet watch ⏳ Waiting for a file to change before restarting ...",
             "  Determining projects to restore...",                              // 10
             "dotnet watch 🔥 Unable to apply changes due to compilation errors.",
@@ -267,7 +267,7 @@ public class WatchOutputTests
             (@"dotnet watch ❌ D:\x\shop\Program.cs(2,28): error CS1002: ; expected", "running", true),
             ("dotnet watch ⌚ File updated: .\\Program.cs", "building", false),
             ("dotnet watch ⌚ No managed code changes to apply.", "running", false),
-            ("dotnet watch ⌚ [Shop.Web (net10.0)] Exited", "running", false),
+            ("dotnet watch ⌚ [Shop.Web (net11.0)] Exited", "running", false),
             ("dotnet watch ⏳ Waiting for a file to change before restarting ...", "waiting", false),
         ];
         var tracker = new WatchPhaseTracker();

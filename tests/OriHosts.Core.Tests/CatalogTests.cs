@@ -26,7 +26,7 @@ public class CatalogScannerTests
 
         Assert.Equal(["billing/Api", "billing/Web", "shop"], entries.Select(e => e.Name));
         CatalogEntry shop = entries.Single(e => e.Name == "shop");
-        Assert.Equal("net10.0", shop.Framework);
+        Assert.Equal("net11.0", shop.Framework);
         Assert.Equal([7462, 7461], shop.Ports);
         LaunchProfile profile = Assert.Single(shop.Profiles);   // the IIS Express profile is left out
         Assert.Equal("Development", profile.Environment);

@@ -23,10 +23,10 @@ public sealed class WaitTests : IDisposable
         _paths = AppPaths.UnderHome(_temp.PathTo("home"));
         _temp.CreateFolder(Path.Combine("code", "shop", ".git"));
         _project = _temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7811");
-        _app = _temp.PathTo("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.exe");
+        _app = _temp.PathTo("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.exe");
 
         // A .NET app is an executable with its runtimeconfig beside it.
-        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
+        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.runtimeconfig.json"), "{}");
         UserConfigLoader.Save(new UserConfig { Roots = [_temp.PathTo("code")] }, _paths.UserConfigFile);
     }
 
@@ -125,8 +125,8 @@ public sealed class WaitTests : IDisposable
         string tree = Path.Combine("code", "shop", ".claude", "worktrees", "fix-cart");
         _temp.Write(Path.Combine(tree, ".git"), "gitdir: elsewhere");
         _temp.WriteProject(tree, "Shop.Web", "http://localhost:7811");
-        _temp.Write(Path.Combine(tree, "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
-        RunShop(_temp.PathTo(tree, "bin", "Debug", "net10.0", "Shop.Web.exe"));
+        _temp.Write(Path.Combine(tree, "bin", "Debug", "net11.0", "Shop.Web.runtimeconfig.json"), "{}");
+        RunShop(_temp.PathTo(tree, "bin", "Debug", "net11.0", "Shop.Web.exe"));
 
         StartupResult result = await WaitAsync(new FakeHealthProbe(), Shop(), new WaitOptions(TimeSpan.Zero));
 

@@ -3,7 +3,7 @@
 ## Requirements
 
 - Windows. Starting and stopping hosts uses Windows APIs. Linux and macOS are planned.
-- The .NET SDK, version 10 or later. The tool also runs on newer major versions of the runtime.
+- The .NET SDK, version 11 or later. The tool also runs on newer major versions of the runtime.
 - For [`orihosts ef`](entity-framework.md): the EF Core tools, `dotnet tool install --global dotnet-ef`.
 
 ## Install as a global tool

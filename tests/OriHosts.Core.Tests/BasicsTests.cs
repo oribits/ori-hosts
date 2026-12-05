@@ -127,7 +127,7 @@ public class RedactorTests
 
     [Theory]
     [InlineData(@"dotnet run --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj --launch-profile https")]
-    [InlineData(@"""C:\Program Files\dotnet\dotnet.exe"" C:\Code\Acme\shop\bin\Debug\net10.0\Shop.Web.dll --urls http://localhost:5000")]
+    [InlineData(@"""C:\Program Files\dotnet\dotnet.exe"" C:\Code\Acme\shop\bin\Debug\net11.0\Shop.Web.dll --urls http://localhost:5000")]
     [InlineData("Server=.;Database=ShopDev;Trusted_Connection=True;")]
     [InlineData("""{ "name": "shop", "tokens": 5, "path": "C:\\Code" }""")]
     public void Ordinary_text_is_left_alone(string text) => Assert.Equal(text, Redactor.Redact(text).Value);
@@ -213,7 +213,7 @@ public class BuildDiagnosticsTests
     [Theory]
     [InlineData("Build succeeded.")]
     [InlineData("    2 Error(s)")]
-    [InlineData("  Shop.Web -> D:\\x\\Shop.Web\\bin\\Debug\\net10.0\\Shop.Web.dll")]
+    [InlineData("  Shop.Web -> D:\\x\\Shop.Web\\bin\\Debug\\net11.0\\Shop.Web.dll")]
     [InlineData("info: Shop.Web[0] the error: nothing went wrong")]
     [InlineData("The log said: error CS1002: but it is a sentence")]
     [InlineData("")]

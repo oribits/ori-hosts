@@ -31,10 +31,10 @@ public sealed class CliTests : IDisposable
         _paths = AppPaths.UnderHome(_temp.PathTo("home"));
         _temp.CreateFolder(Path.Combine("code", "shop", ".git"));
         _temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7811");
-        _shopApp = _temp.PathTo("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.exe");
+        _shopApp = _temp.PathTo("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.exe");
 
         // A .NET app is an executable with its runtimeconfig beside it.
-        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
+        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.runtimeconfig.json"), "{}");
         _temp.Write(Path.Combine("prod", "Shop.Web.runtimeconfig.json"), "{}");
 
         var config = new UserConfig { Roots = [_temp.PathTo("code")] };
@@ -454,8 +454,8 @@ public sealed class CliTests : IDisposable
         string tree = Path.Combine("code", "shop", ".claude", "worktrees", "fix-cart");
         _temp.Write(Path.Combine(tree, ".git"), "gitdir: elsewhere");
         _temp.WriteProject(tree, "Shop.Web", url);
-        _temp.Write(Path.Combine(tree, "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
-        return _temp.PathTo(tree, "bin", "Debug", "net10.0", "Shop.Web.exe");
+        _temp.Write(Path.Combine(tree, "bin", "Debug", "net11.0", "Shop.Web.runtimeconfig.json"), "{}");
+        return _temp.PathTo(tree, "bin", "Debug", "net11.0", "Shop.Web.exe");
     }
 
     [Fact]

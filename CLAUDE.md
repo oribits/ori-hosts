@@ -1,6 +1,6 @@
 # orihosts
 
-orihosts is a Windows-only .NET 10 global tool that lists, starts, stops and inspects the .NET apps on a
+orihosts is a Windows-only .NET 11 global tool that lists, starts, stops and inspects the .NET apps on a
 machine, from the command line and a local web dashboard. This file is for an agent working on the tool itself.
 
 - `src/OriHosts.Core`: the logic. `src/OriHosts`: the command line (`Cli/`), the dashboard and the agent guide.
@@ -17,7 +17,7 @@ dotnet test OriHosts.slnx
 dotnet test OriHosts.slnx --filter Category=EndToEnd
 ```
 
-- The end-to-end tests run the built `src/OriHosts/bin/Debug/net10.0/orihosts.exe` against the samples: build
+- The end-to-end tests run the built `src/OriHosts/bin/Debug/net11.0/orihosts.exe` against the samples: build
   first. They set `ORIHOSTS_HOME` to a temporary folder; do the same for a manual try, so the user's config,
   records and logs are not touched.
 - Warnings are errors, code style and formatting included (`Directory.Build.props`, `.editorconfig`,

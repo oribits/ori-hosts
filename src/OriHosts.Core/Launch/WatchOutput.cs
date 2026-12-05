@@ -98,7 +98,7 @@ public static class WatchOutput
 
         string message = line[at..];
         while (message.StartsWith('[') && message.IndexOf(']', StringComparison.Ordinal) is var end and > 0) {
-            message = message[(end + 1)..].TrimStart();   // "[Shop.Web (net10.0)] Exited"
+            message = message[(end + 1)..].TrimStart();   // "[Shop.Web (net11.0)] Exited"
         }
 
         return message;

@@ -71,7 +71,7 @@ public class DiscoveryTests
         Process(11, Dotnet, @"dotnet run --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj", parent: 10, startedAfterMinutes: 1);
         Process(
             12,
-            @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe",
+            @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe",
             parent: 11,
             startedAfterMinutes: 2,
             ports: [7461, 7462]);
@@ -93,7 +93,7 @@ public class DiscoveryTests
     public void A_dll_run_by_dotnet_is_the_app_and_sdk_tools_are_not()
     {
         Shop();
-        Process(20, Dotnet, @"""C:\dotnet\dotnet.exe"" ""C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.dll""", ports: [7462]);
+        Process(20, Dotnet, @"""C:\dotnet\dotnet.exe"" ""C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.dll""", ports: [7462]);
         Process(21, Dotnet, @"dotnet C:\dotnet\sdk\11.0.100\MSBuild.dll /nodeReuse:true");
         Process(22, Dotnet, "dotnet build");
 
@@ -117,7 +117,7 @@ public class DiscoveryTests
     /// </summary>
     private const string WatchedRun =
         $"""
-        "{SdkDotnet}" run --no-build -e DOTNET_WATCH=1 -e DOTNET_WATCH_ITERATION=1 -e DOTNET_MODIFIABLE_ASSEMBLIES=debug -e "DOTNET_STARTUP_HOOKS={WatchTools}\hotreload\net6.0\Microsoft.AspNetCore.Watch.BrowserRefresh.dll;{WatchTools}\hotreload\net10.0\Microsoft.Extensions.DotNetDeltaApplier.dll" -e DOTNET_WATCH_HOTRELOAD_NAMEDPIPE_NAME=0123456789abcdef -e ASPNETCORE_AUTO_RELOAD_PROVIDER_ADDRESS=http://127.0.0.1:49999/ -e ASPNETCORE_HOSTINGSTARTUPASSEMBLIES=Microsoft.AspNetCore.Watch.BrowserRefresh --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj --launch-profile https
+        "{SdkDotnet}" run --no-build -e DOTNET_WATCH=1 -e DOTNET_WATCH_ITERATION=1 -e DOTNET_MODIFIABLE_ASSEMBLIES=debug -e "DOTNET_STARTUP_HOOKS={WatchTools}\hotreload\net6.0\Microsoft.AspNetCore.Watch.BrowserRefresh.dll;{WatchTools}\hotreload\net11.0\Microsoft.Extensions.DotNetDeltaApplier.dll" -e DOTNET_WATCH_HOTRELOAD_NAMEDPIPE_NAME=0123456789abcdef -e ASPNETCORE_AUTO_RELOAD_PROVIDER_ADDRESS=http://127.0.0.1:49999/ -e ASPNETCORE_HOSTINGSTARTUPASSEMBLIES=Microsoft.AspNetCore.Watch.BrowserRefresh --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj --launch-profile https
         """;
 
     [Fact]
@@ -130,7 +130,7 @@ public class DiscoveryTests
         Process(120, SdkDotnet, $@"""{SdkDotnet}"" watch {WatchArguments}");
         Process(121, SdkDotnet, $@"""{SdkDotnet}"" ""{WatchTools}\dotnet-watch.dll"" {WatchArguments}", parent: 120);
         Process(122, SdkDotnet, WatchedRun, parent: 121, startedAfterMinutes: 1);
-        Process(123, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", parent: 122, startedAfterMinutes: 1, ports: [7462]);
+        Process(123, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 122, startedAfterMinutes: 1, ports: [7462]);
 
         RunningHost host = Assert.Single(Discover());
 
@@ -161,7 +161,7 @@ public class DiscoveryTests
     public void A_dll_is_the_app_by_its_place_on_the_command_line_not_by_the_words_after_it()
     {
         Shop();
-        Process(130, Dotnet, @"dotnet C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.dll run --watch", ports: [7461]);
+        Process(130, Dotnet, @"dotnet C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.dll run --watch", ports: [7461]);
         Process(
             131,
             SdkDotnet,
@@ -173,7 +173,7 @@ public class DiscoveryTests
 
         Assert.Equal(
             [
-                @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.dll",
+                @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.dll",
                 @"C:\Code\Acme\shop\out\Shop.Web.dll",
                 @"C:\Code\Acme\tools\Importer.dll",
             ],
@@ -185,8 +185,8 @@ public class DiscoveryTests
     public void A_worktree_copy_is_named_after_its_project_and_tree()
     {
         Shop();
-        Process(30, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", ports: [7462]);
-        Process(31, @"C:\Code\Acme\shop\.claude\worktrees\spike\tools\Importer\bin\Debug\net10.0\Importer.exe");
+        Process(30, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", ports: [7462]);
+        Process(31, @"C:\Code\Acme\shop\.claude\worktrees\spike\tools\Importer\bin\Debug\net11.0\Importer.exe");
 
         IReadOnlyList<RunningHost> hosts = Discover();
 
@@ -210,8 +210,8 @@ public class DiscoveryTests
     public void A_worktree_copy_of_a_project_at_the_repository_root_is_not_the_main_host()
     {
         Project("shop", @"C:\Code\Acme\shop", @"C:\Code\Acme\shop", "Shop.Web", "http://localhost:7461");
-        Process(32, @"C:\Code\Acme\shop\bin\Debug\net10.0\Shop.Web.exe", ports: [7461]);
-        Process(33, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\bin\Debug\net10.0\Shop.Web.exe");
+        Process(32, @"C:\Code\Acme\shop\bin\Debug\net11.0\Shop.Web.exe", ports: [7461]);
+        Process(33, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\bin\Debug\net11.0\Shop.Web.exe");
 
         IReadOnlyList<RunningHost> hosts = Discover();
 
@@ -234,7 +234,7 @@ public class DiscoveryTests
             Name = "shop",
             Settings = new HostSettings { Key = "web", ConfigFile = temp.PathTo("shop", RepoConfig.FileName), HealthPath = "/alive" },
         });
-        Process(34, temp.PathTo("shop", ".claude", "worktrees", "fix-cart", "bin", "Debug", "net10.0", "Shop.Web.exe"), ports: [7521]);
+        Process(34, temp.PathTo("shop", ".claude", "worktrees", "fix-cart", "bin", "Debug", "net11.0", "Shop.Web.exe"), ports: [7521]);
 
         RunningHost copy = Assert.Single(Discover(all: true));
 
@@ -258,7 +258,7 @@ public class DiscoveryTests
             Log = "Shop.Web.log",
             ErrorLog = "Shop.Web.err.log",
         });
-        Process(35, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe");
+        Process(35, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe");
 
         RunningHost copy = Assert.Single(Discover());
 
@@ -277,7 +277,7 @@ public class DiscoveryTests
             Urls = ["https://localhost:7462"],
             Note = "Hands off.",
         });
-        Process(40, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", ports: [7472]);
+        Process(40, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", ports: [7472]);
         Process(41, @"C:\Code\Acme\shop-prod\Shop.Web.exe", ports: [7461, 7462]);
         Process(42, @"C:\Code\Acme\shop-prod-old\Shop.Web.exe");   // a sibling folder is not protected
 
@@ -319,7 +319,7 @@ public class DiscoveryTests
     {
         _config.Ignore.Add("testhost");
         _config.Protected.Add(new ProtectedHostConfig { Name = "guarded", Ports = [7000] });
-        Process(70, @"C:\Code\Acme\shop\tests\bin\Debug\net10.0\testhost.exe");
+        Process(70, @"C:\Code\Acme\shop\tests\bin\Debug\net11.0\testhost.exe");
         Process(71, @"C:\Code\Acme\tools\testhost.exe", ports: [7000]);
 
         Assert.Equal(71, Assert.Single(Discover()).Pid);
@@ -329,7 +329,7 @@ public class DiscoveryTests
     public void A_listener_on_every_interface_is_exposed()
     {
         Shop();
-        Process(80, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe");
+        Process(80, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe");
         _listeners.Add(new Listener(80, 7461, "0.0.0.0"));
 
         Assert.True(Assert.Single(Discover()).Exposed);
@@ -340,7 +340,7 @@ public class DiscoveryTests
     {
         Shop();
         Process(90, Dotnet, "dotnet run", startedAfterMinutes: 30);   // the pid was reused by a newer process
-        Process(91, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", parent: 90, startedAfterMinutes: 5);
+        Process(91, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 90, startedAfterMinutes: 5);
 
         Assert.Equal(new Launcher(null, "-"), Assert.Single(Discover()).Launcher);
     }
@@ -350,7 +350,7 @@ public class DiscoveryTests
     {
         Shop();
         Process(95, @"C:\Windows\System32\cmd.exe");
-        Process(96, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", parent: 95, startedAfterMinutes: 1);
+        Process(96, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 95, startedAfterMinutes: 1);
 
         Assert.Equal(new Launcher(null, "cmd"), Discover().Single(h => h.Pid == 96).Launcher);
     }
@@ -359,7 +359,7 @@ public class DiscoveryTests
     public void The_command_line_is_redacted_before_it_leaves_discovery()
     {
         Shop();
-        Process(100, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", "Shop.Web.exe --api-key made-up-key-123");
+        Process(100, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", "Shop.Web.exe --api-key made-up-key-123");
 
         string shown = Assert.Single(Discover()).CommandLine.Value;
 
@@ -443,7 +443,7 @@ public class DiscoveryTests
     {
         Shop();
         StartedShop(WatchPhase.Building, lastBuildFailed: true);
-        Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", parent: 201, startedAfterMinutes: 1, ports: [7462]);
+        Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 201, startedAfterMinutes: 1, ports: [7462]);
 
         RunningHost app = Assert.Single(Discover());
 

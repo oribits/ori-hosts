@@ -31,7 +31,7 @@ public sealed class RepoCliTests : IDisposable
         _temp.WriteProject(Path.Combine("shop", "src", "Shop.Api"), "Shop.Api", "http://localhost:7401");
         _temp.WriteProject(Path.Combine("shop", "src", "Shop.Web"), "Shop.Web", "http://localhost:7411");
         foreach (string? project in new[] { "Shop.Api", "Shop.Web" }) {
-            _temp.Write(Path.Combine("shop", "src", project, "bin", "Debug", "net10.0", project + ".runtimeconfig.json"), "{}");
+            _temp.Write(Path.Combine("shop", "src", project, "bin", "Debug", "net11.0", project + ".runtimeconfig.json"), "{}");
         }
 
         WriteRepoFile("""
@@ -76,7 +76,7 @@ public sealed class RepoCliTests : IDisposable
 
     private void Run(string project, int pid)
     {
-        _processes.Add(pid, _temp.PathTo("shop", "src", project, "bin", "Debug", "net10.0", project + ".exe"), project + ".exe");
+        _processes.Add(pid, _temp.PathTo("shop", "src", project, "bin", "Debug", "net11.0", project + ".exe"), project + ".exe");
         _killer.Running.Add(pid);
     }
 
@@ -154,8 +154,8 @@ public sealed class RepoCliTests : IDisposable
         var copies = new Dictionary<string, int> { ["Shop.Api"] = 61, ["Shop.Web"] = 62 };
         foreach ((string project, int pid) in copies) {
             _temp.WriteProject(Path.Combine(tree, "src", project), project, "http://localhost:7501");
-            _temp.Write(Path.Combine(tree, "src", project, "bin", "Debug", "net10.0", project + ".runtimeconfig.json"), "{}");
-            _processes.Add(pid, _temp.PathTo(tree, "src", project, "bin", "Debug", "net10.0", project + ".exe"), project + ".exe");
+            _temp.Write(Path.Combine(tree, "src", project, "bin", "Debug", "net11.0", project + ".runtimeconfig.json"), "{}");
+            _processes.Add(pid, _temp.PathTo(tree, "src", project, "bin", "Debug", "net11.0", project + ".exe"), project + ".exe");
             _killer.Running.Add(pid);
         }
 
@@ -231,7 +231,7 @@ public sealed class RepoCliTests : IDisposable
             @"[D:\x\shop\src\Shop.Web\Shop.Web.csproj]";
         string output = string.Join(
             '\n',
-            @"  Shop.Api -> D:\x\shop\src\Shop.Api\bin\Debug\net10.0\Shop.Api.dll",
+            @"  Shop.Api -> D:\x\shop\src\Shop.Api\bin\Debug\net11.0\Shop.Api.dll",
             Error,
             "",
             "Build FAILED.",

@@ -28,7 +28,7 @@ Full documentation: <https://oribits.github.io/ori-hosts/>
 
 ## Requirements
 
-- .NET SDK 10 or later.
+- .NET SDK 11 or later.
 - Windows. Linux and macOS are not supported yet.
 
 ## Install

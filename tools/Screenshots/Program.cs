@@ -37,7 +37,9 @@ bool keep = args.Contains("--keep");
 string shop = Path.Combine(work, "shop");
 string home = Path.Combine(work, ".orihosts-home");
 string images = Path.Combine(repo, "docs", "images");
-string tool = Path.Combine(repo, "src", "OriHosts", "bin", "Release", "net10.0", "orihosts.exe");
+// The tool targets the framework this program does (Directory.Build.props): the name of the folder it runs from.
+string framework = new DirectoryInfo(AppContext.BaseDirectory).Name;
+string tool = Path.Combine(repo, "src", "OriHosts", "bin", "Release", framework, "orihosts.exe");
 
 bool workExisted = Directory.Exists(work);
 if (workExisted && Directory.EnumerateFileSystemEntries(work).Any()) {

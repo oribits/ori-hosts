@@ -126,7 +126,7 @@ public static class Make
             Name = name,
             Pid = pid,
             Kind = kind,
-            App = app ?? $@"C:\Code\{name}\bin\Debug\net10.0\{name}.exe",
+            App = app ?? $@"C:\Code\{name}\bin\Debug\net11.0\{name}.exe",
             Entry = entry,
             Listed = entry is not null,
             Ports = ports,
