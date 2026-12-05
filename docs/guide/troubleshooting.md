@@ -26,6 +26,7 @@ code `1`; warnings do not.
 | Ports | A port a project claims is held by another process. | warning | `orihosts port <port>`. |
 | Tooling | Build servers hold more than `doctor.buildServerMemoryMb` MB (1500). | warning | `orihosts tidy`. |
 | Tooling | The HTTPS development certificate is missing, expired or not trusted. | problem | `dotnet dev-certs https --trust`. |
+| Tooling | The certificate could not be checked: `dotnet` did not start or did not finish. | warning | Check that the .NET SDK is on the `PATH`. |
 | Tooling | Catalog projects no longer exist. | warning | `orihosts scan`. |
 | Tooling | The catalog is older than `doctor.catalogMaxAgeDays` days (7). | warning | `orihosts scan`. |
 | Tooling | An `orihosts.json` has a problem. | warning | `orihosts config validate` in that repository. |
@@ -41,6 +42,8 @@ any running dashboard, before you update:
 orihosts killall
 dotnet tool update --global orihosts
 ```
+
+`killall` leaves protected hosts running. Stop one that `orihosts` started with `orihosts stop <name> --force`.
 
 For a local tool, use `dotnet tool update orihosts` in the repository instead.
 

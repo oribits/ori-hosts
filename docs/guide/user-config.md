@@ -157,6 +157,7 @@ Each entry describes one host that `orihosts` leaves alone unless you add `--for
 | `guards` | array | Checks that must pass before it starts. `--force` never lifts them. |
 | `guards[].type` | string | The kind of check. `"orchard-tenants"`: every Orchard Core tenant must be on the named database. It is the only type. |
 | `guards[].database` | string | The database name the check expects. Required for `orchard-tenants`. |
+| `guards[].server` | string | The server that database must be on, as the connection string writes it. Without it only the name is checked. |
 | `note` | string | A line shown whenever the tool refuses to touch it. |
 
 A protected host needs a `path` or at least one port, so it can be recognised.

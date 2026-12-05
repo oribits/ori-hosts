@@ -44,8 +44,9 @@ dotnet pack -c Release
 dotnet tool install --global orihosts --add-source ./artifacts
 ```
 
-Before `dotnet tool update`, run `orihosts killall`. Each host the tool started runs under a supervisor process that
-keeps the tool's files open, and the update fails while one is alive.
+Before `dotnet tool update`, run `orihosts killall` and close any running dashboard. Each host the tool started runs
+under a supervisor process that keeps the tool's files open, and the update fails while one is alive. `killall`
+leaves protected hosts running: stop one the tool started with `orihosts stop <name> --force`.
 
 ## First steps
 
@@ -161,11 +162,11 @@ projects, such as which host depends on which: it prints those as notes and leav
 
 | Command | What it does |
 |---|---|
-| `list` (`ls`, `ps`, `status`) | Running hosts: health, address, pid, uptime, memory. `--all` adds every other .NET app that listens on a port. `--json` for scripts. This is the default command. |
+| `list` (`ls`, `ps`, `status`) | Running hosts: health, address, pid, uptime, memory. `--all` adds every other .NET app that listens on a port. `--json` for scripts: warnings and errors go to standard error. This is the default command. |
 | `info <name>` | One host or project: profiles, processes, build, repository, logs. `orihosts <name>` is the same. |
 | `catalog`, `scan` | The projects that can be started; search the roots for them again. |
 | `start <name>` | Start a project with no window, write its output to a log, wait until it answers. `--watch`, `--launch-profile`, `--no-build`, `--no-wait`, `--open`, `--timeout`, `--dry-run`. |
-| `stop <name>` (`kill`) | For a host orihosts started: send Ctrl+C, wait `stop.graceSec` (10 s), then end the process tree. Any other host, and any host with `--now`, is ended at once. `--id` and `--port` pick the host by pid or port. |
+| `stop <name>` (`kill`) | For a host orihosts started: send Ctrl+C, wait `stop.graceSec` (10 s), then end the process tree. Any other host, and any host with `--now`, is ended at once. `--id` and `--port` pick the host by pid or port, wherever it runs. |
 | `restart <name>` | Stop, then start with the same profile and watch mode. |
 | `up [host\|group…]` | Start this repository's hosts in dependency order. No argument means all of them. |
 | `down [host\|group…]` | Stop them, dependants first. |
@@ -175,22 +176,22 @@ projects, such as which host depends on which: it prints those as notes and leav
 | `port <n>` | Who listens on a port, and which projects claim it. |
 | `newport` (`free`) | The next free block of ports for a new project. |
 | `open <name> [path]` | Open a running host's address in the browser. |
-| `doctor` | Report unhealthy or long-running hosts, port clashes, stale state, invalid config files, heavy build servers, the HTTPS developer certificate. |
-| `tidy` | Shut down build servers and remove records of hosts that are gone. |
-| `clean <path>` | Delete the `bin` and `obj` folders of the projects under a folder. A running host's folder is skipped. A protected folder needs `--force`. |
+| `doctor` | Report unhealthy or long-running hosts, port clashes, stale state, `orihosts.json` files with a problem, heavy build servers, the HTTPS developer certificate. |
+| `tidy` | Shut down the .NET SDK's build servers and remove records of hosts that are gone. Visual Studio's own build processes are left alone. |
+| `clean <path>` | Delete the `bin` and `obj` folders of the .NET projects under a folder. A running host's folder is skipped. A protected folder needs `--force`. |
 | `watch` | A live table of the running hosts. |
 | `dashboard` (`serve`) | The web dashboard. |
 | `ef <host> …` | `dotnet ef` for a host, guarded. See below. |
 | `init`, `config show\|validate\|schema\|path` | Write and inspect the config files. |
 | `completion <pwsh\|bash\|zsh>` | Print a tab-completion script for the shell. |
 
-`start`, `stop`, `restart`, `up`, `down`, `killall`, `tidy`, `clean`, `init` and `ef` take `--dry-run`: they print what they would do and do nothing.
+`start`, `stop`, `restart`, `up`, `down`, `build`, `killall`, `tidy`, `clean`, `init` and `ef` take `--dry-run`: they print what they would do and do nothing.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Done. |
 | 1 | Failed. |
-| 2 | Usage or config error. |
+| 2 | Usage or config error, such as a command line that cannot be read. |
 | 3 | Refused: a protected host without `--force`, a guard, a port already taken, a file that already exists. |
 | 4 | The host was still starting when the wait ended. |
 
@@ -234,7 +235,9 @@ A host listed under `protected` in the user config, for example a local copy of 
 started, restarted or cleaned without `--force`. `killall` skips it and `scan` does not search its folder.
 
 A protected host can carry guards that are checked before it starts. `--force` does not lift a guard. The one guard
-type today is `orchard-tenants`: every tenant of an Orchard Core site must point at the named database.
+type today is `orchard-tenants`: every tenant of an Orchard Core site must point at the named database, and a
+tenant whose settings cannot be read is refused. Add `"server"` to the guard to check the server as well; without
+it only the database's name is compared.
 
 ## Entity Framework Core
 
@@ -248,7 +251,7 @@ orihosts ef api migrations add AddOrders -- --output-dir Data/Migrations
 
 `orihosts ef` runs `dotnet ef` with `--startup-project`, `--project` and `--context` taken from `orihosts.json`.
 It needs `dotnet-ef` installed (`dotnet tool install --global dotnet-ef`). Options after `--` go to `dotnet ef`
-unchanged.
+unchanged, after the three above.
 
 `update` and `migrations remove` can change a database, so they are guarded:
 
@@ -258,6 +261,11 @@ unchanged.
    create the database.
 4. orihosts runs `dotnet ef dbcontext info --json` and compares the database name it reports with
    `ef.guard.database`. A different name, a failed call or an answer without a name is refused.
+5. An option after `--` that would point the command somewhere else is refused: `--connection`, `--context`,
+   `--project`, `--startup-project`, their short forms, and a second `--`.
+
+Add `"server"` to `ef.guard` to check the server as well. Without it the guard compares the database's name only,
+and two servers that each hold a database with that name look the same to it.
 
 orihosts never creates a database. With SQL Server LocalDB, a database created without a file name gets its files
 in LocalDB's default folder, your user profile (`%USERPROFILE%`). `requireFile` can name that file, so an update
@@ -285,7 +293,8 @@ apply it.
 Setting `ORIHOSTS_HOME` puts all user-level files under that folder. `orihosts config path` prints the paths in use.
 
 Command lines and log lines are shown with values that look like secrets masked. `logs --raw` shows them as
-written. `${VAR}` values resolved at start are kept in the host's plan file under the state folder until it stops.
+written. `${VAR}` values resolved at start are written to a plan file under the state folder, which the host's
+supervisor deletes as soon as it has read it.
 
 ## How it works
 
@@ -313,9 +322,9 @@ dotnet run --project src/OriHosts -- list
   list those words one per line in `tests/fixture-denylist.local.txt` (git-ignored).
 - The documentation site is in `docs/` (DocFX).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a bug, send a change and write commit messages.
+See [CONTRIBUTING.md](https://github.com/oribits/ori-hosts/blob/main/CONTRIBUTING.md) for how to report a bug, send a change and write commit messages.
 
 ## License
 
-[MIT](LICENSE). Copyright (c) 2026 Ori Bits LLC. You may use, copy, change and share it, commercially too, as long as
+[MIT](https://github.com/oribits/ori-hosts/blob/main/LICENSE). Copyright (c) 2026 Ori Bits LLC. You may use, copy, change and share it, commercially too, as long as
 the license and copyright notice go with it. Contributions are welcome and are taken under the same license.

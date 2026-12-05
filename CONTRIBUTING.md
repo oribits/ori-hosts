@@ -55,6 +55,21 @@ For a large change, open an issue first so we can agree on the approach before y
 - **The dashboard loads nothing from elsewhere.** Its page allows only its own files, so no inline scripts, no CDN
   and no `eval`.
 
+## Releasing
+
+A release is built by GitHub Actions, never on a developer's machine: a package built locally carries that machine's
+paths.
+
+1. Set `<Version>` in `Directory.Build.props` and commit it.
+2. Tag that commit `v<version>`, for example `v0.2.0`, and push the tag.
+3. The `release` workflow builds, tests and packs the tagged commit, publishes the package to nuget.org and makes
+   a GitHub release with generated notes.
+
+The workflow signs in to nuget.org with trusted publishing, so no API key is stored. It needs, once: a trusted
+publishing policy on nuget.org for this repository, the workflow file `release.yml` and the environment `nuget`;
+the repository secret `NUGET_USER` holding the nuget.org user name; and an environment named `nuget` in the
+repository's settings, where a required reviewer can be set.
+
 ## Commit messages
 
 Use [Conventional Commits](https://www.conventionalcommits.org/): `type(optional scope): lower-case summary`, for

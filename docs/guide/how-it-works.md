@@ -66,7 +66,7 @@ so edits to it take effect at once, and a host it names is added even when the s
 - The certificate is not checked: local development certificates are self-signed, and the request stays on this
   machine.
 - Any answer below 500 means the host serves. 500 and above is an error. No answer within `health.timeoutMs` (1500
-  ms by default, or the host's own value in `orihosts.json`) is `slow`.
+  ms by default, or the host's own value in `orihosts.json`, 60000 at most) is `slow`.
 - A host whose `orihosts.json` says `"health": { "type": "process" }` is not asked: it is healthy while it runs.
 
 ## Starting a host
@@ -75,8 +75,9 @@ so edits to it take effect at once, and a host it names is added even when the s
 environment and the log files. It writes the plan to the state folder and starts `orihosts` again, hidden, as the
 host's supervisor. Then it waits for the host to answer.
 
-The plan file holds the environment with each `${NAME}` already filled in. It stays in the state folder until the
-host's record is removed, after the host stops.
+The plan file holds the environment with each `${NAME}` already filled in. The supervisor deletes it as soon as it
+has read it, so those values do not stay on disk. The host's record, which stays until the host stops, holds no
+environment.
 
 The supervisor:
 
@@ -90,7 +91,8 @@ The supervisor:
 - listens on a named pipe, open to the current user only, for a request to stop.
 
 Because the supervisor is `orihosts` itself, run from the tool's folder, `dotnet tool update` cannot replace the
-tool's files while a host it started is running. Run `orihosts killall` first.
+tool's files while a host it started is running. Run `orihosts killall` first, stop any protected host the tool
+started with `--force`, and close any running dashboard.
 
 ## Logs
 

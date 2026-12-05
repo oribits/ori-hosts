@@ -79,7 +79,9 @@ The dashboard can start and stop processes, so it is built for the person who st
 - Each run makes a new random token (32 bytes) and puts it in the link it prints. Opening the link swaps the token
   for a cookie and removes it from the address. The cookie is `HttpOnly`, so scripts cannot read it, and
   `SameSite=Strict`, so other sites cannot send it. A request without the cookie gets `401`. A link from an earlier
-  run is refused.
+  run is refused. A page served from another port of this machine counts as the same site, so the browser does send
+  the cookie with its requests; such a page still cannot read the answers, and cannot change anything because of
+  the next rule.
 - Any request that changes something must be a `POST` from the dashboard's own page: its `Origin` must be the
   dashboard's own address, and it must carry a header (`X-OriHosts: 1`) that a plain HTML form cannot send.
   Anything else gets `403`.
@@ -94,7 +96,8 @@ The dashboard can start and stop processes, so it is built for the person who st
 ### Protected hosts
 
 The dashboard leaves [protected hosts](protected-hosts.md) alone. Their Start, Stop and Restart buttons are
-disabled, and the server refuses such requests with `409`. To allow them, set this in the user config:
+disabled, and the server refuses such requests with `409`. It also answers `409` when the process behind a Stop or
+Restart is no longer the host the page showed. To allow them, set this in the user config:
 
 ```json
 "dashboard": { "allowForce": true }

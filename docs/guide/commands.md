@@ -54,6 +54,7 @@ Commands that take a `<name>` accept the name of a catalog project, a protected 
 - A name is matched without regard to case: first exactly, then as the start of a name, then anywhere in a name.
   A name that is exactly a known host's picks only that host and its worktree copies, so `shop` never reaches
   `shop-prod`.
+- A protected host is picked for `start` by its full name only. Part of its name never picks it.
 - Where a command acts on one host or project and the name matches several, it stops and lists them. Be more
   specific, or type the full name. The exit code is `2`.
 
@@ -64,7 +65,8 @@ not have to be in the catalog.
 
 `list`, `info`, `catalog`, `scan`, `port`, `newport` and `doctor` take `--json`. The JSON goes to standard output
 with camel-case property names. Command lines in it are already masked (see
-[How it works](how-it-works.md#masking-secrets)).
+[How it works](how-it-works.md#masking-secrets)). Warnings and errors go to standard error, so standard output
+holds the JSON and nothing else.
 
 ### Exit codes
 
@@ -72,7 +74,7 @@ with camel-case property names. Command lines in it are already masked (see
 |---|---|
 | `0` | Done. Also when there was nothing to do, such as stopping a host that is not running. |
 | `1` | Failed: a host did not start or stop, a build failed, a name matched nothing, `doctor` found a problem. |
-| `2` | Usage or config error: no host named, a name that matches several hosts or projects where one was wanted, an `ef` command it does not have, an invalid config file, a `${NAME}` that is not set. |
+| `2` | Usage or config error: a command line that cannot be read (an unknown option, a missing argument), no host named, a name that matches several hosts or projects where one was wanted, an `ef` command it does not have, an invalid config file, a `${NAME}` that is not set. |
 | `3` | Refused: a protected host without `--force`, a port already taken, a guard said no, a file that already exists. |
 | `4` | Still starting when the wait ended. The host keeps going. |
 
@@ -91,7 +93,7 @@ orihosts list [<name>] [options]
 | `--no-health` | Skip the health requests. |
 | `--json` | Write JSON for another program to read. |
 
-Without `--all`, the list holds the .NET apps that run from under your roots, from a repository that has an
+`orihosts` itself, a running dashboard included, is never listed. Without `--all`, the list holds the .NET apps that run from under your roots, from a repository that has an
 `orihosts.json`, from a project `orihosts` started, and the protected hosts. Apps matching an `ignore` pattern in
 the user config are left out.
 
@@ -192,7 +194,7 @@ Finds blocks of `ports.blockSize` ports (10 by default), aligned to the block si
 claimed by a catalog project, a protected host or an instance. For each block it prints the range, the https and
 http addresses (offsets `ports.httpsOffset` and `ports.httpOffset`, 2 and 1 by default) and the value to paste into
 a launch profile's `applicationUrl`, such as `https://localhost:7412;http://localhost:7411`. Exit code `1` when
-no block is found.
+no block is found, with `--json` too. `--count` must be 1 or more.
 
 ### open
 
@@ -289,6 +291,8 @@ What it runs:
 What it refuses:
 
 - When the same project already runs on the profile's ports, it says so and exits with `0`.
+- A host that `orihosts` started and that is still building or running is not started a second time, on another
+  profile either (exit code `3`): its record and logs go by its name. Stop or restart it instead.
 - A project inside a protected folder, or a protected host by name, needs `--force` (exit code `3`).
 - A port of the launch profile that something already listens on stops the start (exit code `3`).
 
@@ -321,7 +325,7 @@ orihosts kill [<name>] [options]
 
 Give a name, a pid, `--id` or `--port`; with none of them the exit code is `2`. When the name matches hosts with
 different names, the command stops with exit code `2` unless you add `--all`. When nothing matches, it warns and
-exits with `0`.
+exits with `0`. A pid, `--id` and `--port` find the host wherever it runs, also beyond the roots.
 
 A host `orihosts` started is asked to stop: it gets Ctrl+C and `stop.graceSec` seconds (10 by default) to finish,
 then it is ended. Any other host, or any host with `--now`, is ended at once together with its process tree and
@@ -505,7 +509,8 @@ orihosts tidy [options]
 | `--dry-run` | Say what would happen and change nothing. |
 
 Removes the records of hosts whose supervisor has ended. Then it shuts down the build servers (MSBuild nodes, the
-compiler server and the Razor server) with `dotnet build-server shutdown`, and ends any MSBuild node that stays.
+compiler server and the Razor server) with `dotnet build-server shutdown`, and ends any MSBuild node of the .NET
+SDK that stays. Visual Studio's own MSBuild processes are left alone.
 While a `dotnet build`, `publish`, `test`, `pack` or `msbuild` runs, it refuses with exit code `3`, because shutting
 the servers down would break that build. Add `--force` to do it anyway.
 
@@ -522,7 +527,8 @@ orihosts clean [<path>] [options]
 | `--force` | Also clean protected folders. |
 | `--dry-run` | Say what would happen and change nothing. |
 
-Deletes the `bin` and `obj` folders that sit beside a project file, under the folder. It does not enter `.git`,
+Deletes the `bin` and `obj` folders that sit beside a .NET project file (`.csproj`, `.fsproj` or `.vbproj`), under
+the folder. A `bin` or `obj` folder anywhere else is not touched. It does not enter `.git`,
 `node_modules`, `.vs`, links, or protected folders. A `bin` or `obj` folder that a running .NET app runs from is
 kept and named. A folder inside a protected path is refused with exit code `3` unless you add `--force`. It prints
 the size of each folder and the total. Exit code `1` when a folder could not be deleted; a build server may hold
@@ -543,7 +549,7 @@ orihosts serve [options]
 | `--no-open` | Do not open the browser; print the link only. |
 
 Starts the local web dashboard and opens it in the browser with a link that works for this run only. It runs until
-Ctrl+C; hosts keep running after it ends. When the port is taken, it fails with exit code `1`. See
+Ctrl+C; hosts keep running after it ends. When the port is taken, it is refused with exit code `3`. See
 [Dashboard](dashboard.md).
 
 ### ef

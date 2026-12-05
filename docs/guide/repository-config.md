@@ -127,7 +127,7 @@ refers to a variable.
 |---|---|---|---|
 | `type` | string | `"http"` | `"http"`: the host is healthy when it answers a request. `"process"`: it is healthy while its process runs; use this for workers that listen on no port. |
 | `path` | string | `/` | The path to request, such as `/health`. It must start with `/` and be a path on the host itself. |
-| `timeoutMs` | number | `health.timeoutMs` in the user config (1500) | Milliseconds to wait for the answer. Must be more than 0. |
+| `timeoutMs` | number | `health.timeoutMs` in the user config (1500) | Milliseconds to wait for the answer. From 1 to 60000. |
 
 Any answer below 500 counts as healthy. See [Health](how-it-works.md#health).
 
@@ -150,6 +150,7 @@ only once they are up. `orihosts down` stops a host before the hosts it depends 
 | Key | Type | Description |
 |---|---|---|
 | `database` | string | The only database name the update may run against. Without it, no update runs. |
+| `server` | string | The server that database must be on, as `dotnet ef dbcontext info` reports its data source. Without it only the name is checked. |
 | `requireFile` | string | A file that must already exist, such as the database's `.mdf`, so an update cannot create a database by accident. Relative to this file, or absolute. |
 
 See [Entity Framework Core](entity-framework.md).

@@ -31,7 +31,7 @@ Other commands are refused with the list above. To each call it adds, from the h
 - `--project` with `ef.migrationsProject` when it is set, else the host's project;
 - `--context` with `ef.context` when it is set.
 
-Options for `dotnet ef` go after `--` and are passed on as they are. The command runs in the project's folder,
+Options for `dotnet ef` go after `--` and are passed on as they are, after the three above. The command runs in the project's folder,
 attached to your terminal, and its exit code decides the result: `0` stays `0`, anything else becomes `1`.
 
 `--dry-run` prints the `dotnet ef` command and runs nothing.
@@ -54,6 +54,9 @@ project. A project that is not in any `orihosts.json` gets no settings from it, 
    This is how EF itself says which database the context points at. Like any `dotnet ef` command, it builds the
    project.
 5. The database name EF reports is the one in `ef.guard.database`, ignoring case.
+6. Nothing after `--` points the command somewhere else. `--connection`, `--context` (`-c`), `--project` (`-p`),
+   `--startup-project` (`-s`) and a second `--` are refused, because the check in step 4 would have looked at one
+   database and the command would have changed another.
 
 If any step fails, nothing runs and the exit code is `3`. No name configured, a different database, a failed
 `dbcontext info`, or an answer that does not name a database all mean no. The message says which step failed.
@@ -72,6 +75,16 @@ If any step fails, nothing runs and the exit code is `3`. No name configured, a 
 asking you to add the guard.
 
 The guard narrows what an update can reach. It cannot prove what EF will do. Read a migration before you apply it.
+
+To check the server as well, add `server` to the guard. It is compared, ignoring case, with the data source
+`dotnet ef dbcontext info` reports:
+
+```json
+"guard": { "database": "ShopDev", "server": "(localdb)\\MSSQLLocalDB" }
+```
+
+Without `server` the guard compares the database's name only: two servers that each hold a database with that name
+look the same to it.
 
 ## SQL Server LocalDB
 
