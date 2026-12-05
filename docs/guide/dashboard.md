@@ -8,7 +8,7 @@ orihosts dashboard [--port 7390] [--no-open]
 your browser (`--no-open` prints the link only). It runs for as long as the command does: Ctrl+C ends it, and the
 hosts keep running. The port is `dashboard.port` in the [user config](user-config.md#dashboard), 7390 by default.
 
-![The Hosts page: two running hosts with health, and the repository's up and down buttons](../images/dashboard-hosts.png)
+![The Hosts page: three running hosts with health, one of them protected, and the repository's up and down buttons](../images/dashboard-hosts.png)
 
 ## Pages
 
@@ -29,10 +29,21 @@ how to get back: run `orihosts dashboard` again and open the link it prints.
 
 ![A host's page: its details and its output, streaming](../images/dashboard-host.png)
 
+The catalog lists the projects that can be started, with the ports and launch profiles of each:
+
+![The Catalog page: three projects with their framework, ports and launch profiles](../images/dashboard-catalog.png)
+
+The Doctor page is the `doctor` report for the whole machine. Here it points out `dotnet run` and `dotnet watch`
+processes that have no app behind them:
+
+![The Doctor page: the checks that passed, and warnings about a dotnet run with no app behind it](../images/dashboard-doctor.png)
+
 ## Themes
 
 The dashboard has a light and a dark theme. By default it follows your system's setting. The switch at the top
 right picks System, Light or Dark, and the browser remembers the choice for the next run.
+
+![The Hosts page in the dark theme](../images/dashboard-hosts-dark.png)
 
 ## Live pages
 

@@ -13,7 +13,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>orihosts</ToolCommandName>
     <PackageId>orihosts</PackageId>
-    <Description>Manage local .NET app hosts: list, start, stop, inspect and watch console and web apps from one tool.</Description>
+    <Description>Manage local .NET app hosts: list, start, stop, inspect and watch console and web apps from the command line or a local web dashboard.</Description>
     <PackageTags>dotnet-tool;hosts;processes;dashboard;msbuild;efcore;developer-tools</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>

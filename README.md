@@ -14,7 +14,15 @@ orihosts logs api -f     follow a host's output
 orihosts dashboard       the same in a browser
 ```
 
-![The dashboard's Hosts page: two running hosts with health, and the repository's up and down buttons](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-hosts.png)
+![The dashboard's Hosts page: three running hosts with health, one of them protected, and the repository's up and down buttons](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-hosts.png)
+
+The dashboard does what the commands do, on this machine only. Three more of its pages:
+
+| A host, with its output as it is written | The catalog of projects to start | The doctor's report |
+|---|---|---|
+| ![A host's page in the dashboard: its details and its output, streaming](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-host.png) | ![The Catalog page: three projects with their framework, ports and launch profiles](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-catalog.png) | ![The Doctor page: the checks that passed, and warnings about a dotnet run with no app behind it](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-doctor.png) |
+
+More in [Dashboard](#dashboard) below.
 
 Full documentation: <https://oribits.github.io/ori-hosts/>
 
@@ -218,8 +226,6 @@ copy in a worktree, and stops what it started. See
 orihosts dashboard [--port 7390] [--no-open]
 ```
 
-![A host's page in the dashboard: its details and its output, streaming](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-host.png)
-
 It shows the running hosts with live health, a host's details with its output streaming, the repositories with
 *up*, *down* and *build*, the catalog with each project's details, the listening ports with the next free block, the
 doctor's report and the config files. From it you can start a project (with a launch profile, or watching for
@@ -229,6 +235,8 @@ running.
 It has a light and a dark theme. By default it follows your system; the switch at the top right picks one, and the
 browser remembers the choice. Press `/` to search the page you are on (hosts by name, PID or port; the catalog;
 the ports), and Esc to clear the search.
+
+![The Hosts page in the dark theme](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-hosts-dark.png)
 
 What stays on the command line: `clean` and `ef`, which delete files or change databases; `init` and editing the
 config; `logs --raw`, which shows secrets unmasked; and what only makes sense in a terminal (`watch`, `--json`,
@@ -339,6 +347,9 @@ dotnet run --project src/OriHosts -- list
 - Fixtures, samples and docs use made-up names only. To check them against words that must never be committed,
   list those words one per line in `tests/fixture-denylist.local.txt` (git-ignored).
 - The documentation site is in `docs/` (DocFX).
+- The dashboard screenshots in `docs/images/` are taken by `dotnet run --project tools/Screenshots`. It copies the
+  samples to a folder with a made-up name, starts them with a config of its own, takes the images with Microsoft
+  Edge and stops everything again. Run it after a change to the dashboard's look.
 
 See [CONTRIBUTING.md](https://github.com/oribits/ori-hosts/blob/main/CONTRIBUTING.md) for how to report a bug, send a change and write commit messages.
 
