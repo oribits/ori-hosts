@@ -144,25 +144,41 @@ public class RedactorTests
         Assert.Equal(expected, Redactor.IsSecretName(name));
 }
 
-public class HygieneTests
+/// <summary>A test that needs the local deny-list. Without the file it is reported as skipped, not as passed.</summary>
+public sealed class DenyListFactAttribute : FactAttribute
 {
-    /// <summary>
-    /// Nothing committed may name a real project, client, path or database. The words to look for are themselves
-    /// private, so they live in a git-ignored file, one per line; without that file there is nothing to check.
-    /// </summary>
-    [Fact]
-    public void Committed_files_hold_none_of_the_words_on_the_local_deny_list()
+    public const string FileName = "fixture-denylist.local.txt";
+
+    public DenyListFactAttribute()
+    {
+        if (Root() is not { } root || !File.Exists(Path.Combine(root.FullName, "tests", FileName))) {
+            Skip = $"skipped: no deny-list (tests/{FileName} is not on this machine), so nothing was checked.";
+        }
+    }
+
+    public static DirectoryInfo? Root()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "OriHosts.slnx"))) {
             root = root.Parent;
         }
 
+        return root;
+    }
+}
+
+public class HygieneTests
+{
+    /// <summary>
+    /// Nothing committed may name a real project, client, path or database. The words to look for are themselves
+    /// private, so they live in a git-ignored file, one per line; without that file the test is skipped and says so.
+    /// </summary>
+    [DenyListFact]
+    public void Committed_files_hold_none_of_the_words_on_the_local_deny_list()
+    {
+        DirectoryInfo? root = DenyListFactAttribute.Root();
         Assert.NotNull(root);
-        string list = Path.Combine(root.FullName, "tests", "fixture-denylist.local.txt");
-        if (!File.Exists(list)) {
-            return;
-        }
+        string list = Path.Combine(root.FullName, "tests", DenyListFactAttribute.FileName);
 
         var words = File.ReadAllLines(list).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
         string[] skipped = ["bin", "obj", ".git", ".vs", "artifacts", "legacy", "node_modules"];
