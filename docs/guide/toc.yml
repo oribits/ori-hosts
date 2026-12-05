@@ -8,6 +8,8 @@
   href: user-config.md
 - name: Dashboard
   href: dashboard.md
+- name: Coding agents
+  href: coding-agents.md
 - name: Protected hosts
   href: protected-hosts.md
 - name: Entity Framework Core

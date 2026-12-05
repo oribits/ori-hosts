@@ -23,11 +23,16 @@ public sealed class SnapshotDiffer
         var now = hosts.ToDictionary(h => h.Pid);
         var events = new List<HostEvent>();
         if (_previous is not null) {
+            // A pending host (no app yet, or none any more under watch) that turns into its app, or an app that turns
+            // back into a pending host, is the same host going on: neither a start nor a stop of its own.
+            static bool Carries(IEnumerable<RunningHost> other, RunningHost host) =>
+                other.Any(o => o.Pending != host.Pending && string.Equals(o.Name, host.Name, StringComparison.OrdinalIgnoreCase));
+
             events.AddRange(now.Values
-                .Where(h => !_previous.ContainsKey(h.Pid))
+                .Where(h => !_previous.ContainsKey(h.Pid) && !(h.Pending && Carries(_previous.Values, h)))
                 .Select(h => new HostEvent(at, HostEventKind.Started, h.Name, h.Pid)));
             events.AddRange(_previous.Values
-                .Where(h => !now.ContainsKey(h.Pid))
+                .Where(h => !now.ContainsKey(h.Pid) && !(h.Pending && Carries(now.Values, h)))
                 .Select(h => new HostEvent(at, HostEventKind.Stopped, h.Name, h.Pid)));
             events.AddRange(now.Values
                 .Where(h => _previous.TryGetValue(h.Pid, out RunningHost? before) && before.Status != h.Status)

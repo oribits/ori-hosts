@@ -5,7 +5,9 @@ using OriHosts.Core.Tests;
 using OriHosts.Dashboard;
 using OriHosts.Launch;
 using OriHosts.Lifecycle;
+using OriHosts.Logs;
 using OriHosts.Platform;
+using OriHosts.State;
 
 namespace OriHosts.IntegrationTests;
 
@@ -31,7 +33,7 @@ public sealed class DashboardTests : IAsyncLifetime
         _paths = AppPaths.UnderHome(_temp.PathTo("home"));
         _temp.CreateFolder(Path.Combine("code", "shop", ".git"));
         _temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7811");
-        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
+        _temp.Write(Path.Combine("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.runtimeconfig.json"), "{}");
         _temp.Write(Path.Combine("prod", "Shop.Web.runtimeconfig.json"), "{}");
         _temp.Write(
             Path.Combine("code", "shop", RepoConfig.FileName),
@@ -41,7 +43,7 @@ public sealed class DashboardTests : IAsyncLifetime
         _config.Protected.Add(new ProtectedHostConfig { Name = "shop-prod", Path = _temp.PathTo("prod"), Note = "Hands off." });
         UserConfigLoader.Save(_config, _paths.UserConfigFile);
 
-        Run(41, _temp.PathTo("code", "shop", "bin", "Debug", "net10.0", "Shop.Web.exe"));
+        Run(41, _temp.PathTo("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.exe"));
         Run(42, _temp.PathTo("prod", "Shop.Web.exe"));
     }
 
@@ -175,6 +177,35 @@ public sealed class DashboardTests : IAsyncLifetime
         Assert.Contains("\"name\":\"shop-prod\"", body);
         Assert.Contains("\"key\":\"web\"", body);
         Assert.Contains("\"allowForce\":false", body);
+    }
+
+    [Fact]
+    public async Task A_host_started_and_not_up_yet_is_listed_as_pending()
+    {
+        // acme, started by orihosts: its supervisor (90) and the dotnet run under it (91), which still builds.
+        _temp.CreateFolder(Path.Combine("code", "acme", ".git"));
+        string project = _temp.WriteProject(Path.Combine("code", "acme"), "Acme.Api", "http://localhost:7901");
+        _processes.Add(90, _temp.PathTo("tools", "orihosts.exe"));
+        _processes.Add(91, _temp.PathTo("sdk", "dotnet.exe"), $"dotnet run --project {project}", parent: 90);
+        _killer.Running.UnionWith([90, 91]);
+        new RunStateStore(_paths.StateDir).Save(new RunState {
+            Id = RunStateStore.IdFor("acme"),
+            Name = "acme",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Log = Path.Combine(_paths.LogDir, "acme.log"),
+            ErrorLog = Path.Combine(_paths.LogDir, "acme.err.log"),
+            SupervisorPid = 90,
+            ChildPid = 91,
+        });
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/hosts"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"pid\":91,", body);
+        Assert.Contains("\"status\":\"building\"", body);
+        Assert.Contains("\"pending\":true", body);
+        Assert.DoesNotContain("\"watch\"", body);   // a dotnet run has no watch phase
     }
 
     [Fact]
@@ -335,6 +366,92 @@ public sealed class DashboardTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains("\"sources\":[", body);
+    }
+
+    [Fact]
+    public async Task The_log_endpoints_return_lines_without_their_times()
+    {
+        Directory.CreateDirectory(_paths.LogDir);
+        string stamp = LogLine.Stamp(DateTimeOffset.UtcNow);
+        File.WriteAllLines(
+            Path.Combine(_paths.LogDir, RunStateStore.IdFor("shop") + ".log"),
+            [stamp + "orihosts: start shop", stamp + "info: Shop.Web started"]);
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/logs?name=shop"));
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"lines\":[\"orihosts: start shop\",\"info: Shop.Web started\"]", body);
+        Assert.DoesNotContain(stamp.Trim(), body);
+
+        // The stream sends what is written after it began, without times as well.
+        using HttpRequestMessage request = Request(HttpMethod.Get, "/api/logs/stream?name=shop");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task<HttpResponseMessage> sending = _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+        while (!sending.IsCompleted) {
+            // The headers go out with the first line sent: write until one is.
+            File.AppendAllLines(Path.Combine(_paths.LogDir, RunStateStore.IdFor("shop") + ".log"), [stamp + "info: a new line"]);
+            await Task.WhenAny(sending, Task.Delay(300, limit.Token));
+        }
+
+        using HttpResponseMessage response = await sending;
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(limit.Token));
+        string? line;
+        do {
+            line = await reader.ReadLineAsync(limit.Token);
+        }
+        while (line is not null && !line.StartsWith("data:", StringComparison.Ordinal));
+
+        Assert.Equal("data: \"info: a new line\"", line);
+    }
+
+    [Fact]
+    public async Task An_app_s_own_log_keeps_the_times_it_wrote()
+    {
+        _temp.Write(
+            Path.Combine("code", "shop", "App_Data", "logs", "shop-20261205.log"),
+            "2026-12-05T10:00:00.000Z info: Shop.Web started\n");
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/logs?name=shop&source=app"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"lines\":[\"2026-12-05T10:00:00.000Z info: Shop.Web started\"]", body);
+    }
+
+    [Fact]
+    public async Task The_log_of_a_host_the_catalog_names_otherwise_since_it_started_is_its_run_s_by_either_name()
+    {
+        // shop's app (41), started by path as Shop.Web under its supervisor (90) and dotnet run (91), before the
+        // catalog named the project shop.
+        string project = _temp.PathTo("code", "shop", "Shop.Web.csproj");
+        _processes.Add(90, _temp.PathTo("tools", "orihosts.exe"));
+        _processes.Add(91, _temp.PathTo("sdk", "dotnet.exe"), $"dotnet run --project {project}", parent: 90);
+        _processes.Add(41, _temp.PathTo("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.exe"), "Shop.Web.exe", parent: 91);
+        _killer.Running.UnionWith([90, 91]);
+        string id = RunStateStore.IdFor("Shop.Web");
+        string log = Path.Combine(_paths.LogDir, id + ".log");
+        new RunStateStore(_paths.StateDir).Save(new RunState {
+            Id = id,
+            Name = "Shop.Web",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Log = log,
+            ErrorLog = Path.Combine(_paths.LogDir, id + ".err.log"),
+            SupervisorPid = 90,
+            ChildPid = 91,
+        });
+        Directory.CreateDirectory(_paths.LogDir);
+        File.WriteAllLines(log, [LogLine.Stamp(DateTimeOffset.UtcNow) + "info: Shop.Web started"]);
+        string file = System.Text.Json.JsonSerializer.Serialize(log);
+
+        foreach (string name in new[] { "Shop.Web", "shop" }) {
+            (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, $"/api/logs?name={Uri.EscapeDataString(name)}"));
+            Assert.Equal(HttpStatusCode.OK, status);
+            Assert.Contains($"\"file\":{file}", body);
+            Assert.Contains("\"lines\":[\"info: Shop.Web started\"]", body);
+        }
+
+        // The project page lists it too.
+        (_, string page) = await SendAsync(Request(HttpMethod.Get, $"/api/projects?project={Uri.EscapeDataString(project)}"));
+        Assert.Contains($"\"path\":{file}", page);
     }
 
     private sealed class NoSpawner : IDetachedSpawner

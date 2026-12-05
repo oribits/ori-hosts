@@ -164,6 +164,35 @@ public sealed class HostWorkspace : IDisposable
     public IReadOnlyList<RunningHost> SelectRunning(IEnumerable<RunningHost> hosts, string name) =>
         NameMatcher.Select(hosts, ByShortName(name)?.Name ?? name, h => h.Name, KnownNames(), h => h.Entry?.Name);
 
+    /// <summary>
+    /// The hosts a name means when one host is wanted: a host with exactly that name wins over its worktree copies
+    /// (name@tree) and what else belongs to it, so "shop" means shop while shop@fix-cart runs. Without such a host,
+    /// the same as <see cref="SelectRunning"/>.
+    /// </summary>
+    public IReadOnlyList<RunningHost> SelectOneRunning(IEnumerable<RunningHost> hosts, string name)
+    {
+        IReadOnlyList<RunningHost> found = SelectRunning(hosts, name);
+        string wanted = ByShortName(name)?.Name ?? name;
+        var exact = found.Where(h => string.Equals(h.Name, wanted, StringComparison.OrdinalIgnoreCase)).ToList();
+        return exact.Count > 0 ? exact : found;
+    }
+
+    /// <summary>
+    /// The names a typed name means among these, picked as <see cref="SelectRunning"/> picks hosts: a short name of this
+    /// repository's file, then the whole name, its start or a part of it. For runs that are not hosts yet.
+    /// </summary>
+    public IReadOnlyList<string> SelectNames(IEnumerable<string> names, string name) =>
+        NameMatcher.Select(names, ByShortName(name)?.Name ?? name, n => n, KnownNames());
+
+    /// <summary>
+    /// The record of the run started under this very name, while it is kept: running, or ended and not yet cleared by
+    /// the next start, stop or tidy. Null for any other name.
+    /// </summary>
+    public RunState? RecordNamed(string name) =>
+        States.Get(RunStateStore.IdFor(name)) is { } state && string.Equals(state.Name, name, StringComparison.OrdinalIgnoreCase) ?
+            state :
+            null;
+
     public IReadOnlyList<CatalogEntry> FindEntries(string name) =>
         ByShortName(name) is { } here ? [here] : NameMatcher.Select(Entries, name, e => e.Name);
 
@@ -192,8 +221,9 @@ public sealed class HostWorkspace : IDisposable
                 return known;
             }
 
+            // Out of the catalog: by its project's name, or as a worktree copy of a project the catalog knows.
             CatalogEntry entry = ProjectReader.Read(file);
-            return entry with { Name = entry.Project };
+            return entry with { Name = entry.Worktree is null ? entry.Project : CatalogScanner.WorktreeName(entry, [.. Entries]) };
         }
 
         IReadOnlyList<CatalogEntry> found = FindEntries(nameOrPath);

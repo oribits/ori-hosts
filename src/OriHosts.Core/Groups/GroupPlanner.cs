@@ -47,6 +47,16 @@ public static class GroupPlanner
         return [.. Up(config, []).Where(wanted.Contains).Reverse()];
     }
 
+    /// <summary>
+    /// The hosts named (groups opened up) and no others, in the order up starts them: what 'wait' waits for. No targets
+    /// means every host.
+    /// </summary>
+    public static IReadOnlyList<string> Named(RepoConfig config, IReadOnlyList<string> targets)
+    {
+        var wanted = Expand(config, targets).ToHashSet();
+        return [.. Up(config, []).Where(wanted.Contains)];
+    }
+
     private static List<string> Expand(RepoConfig config, IReadOnlyList<string> targets)
     {
         if (targets.Count == 0) {

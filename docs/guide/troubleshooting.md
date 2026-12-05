@@ -21,6 +21,7 @@ code `1`; warnings do not.
 | Hosts | A host runs from a worktree. | warning | Stop it if you forgot it. |
 | Hosts | A host has been up for `doctor.longRunningDays` days (3) or more. | warning | Restart or stop it. |
 | Hosts | A `dotnet run` or `dotnet watch` has no running app under it. | warning | It is building, or was left behind. If left behind, end that process. |
+| Hosts | A host under watch did not build, its last change did not build, or its app ended and `dotnet watch` waits for a file to change. | warning | `orihosts logs <name> --since rebuild`. |
 | Hosts | Records of hosts that are no longer running. | warning | `orihosts tidy`. |
 | Ports | Two projects claim the same port in their launch settings. | warning | Give one a new block: `orihosts newport`. |
 | Ports | A port a project claims is held by another process. | warning | `orihosts port <port>`. |
@@ -63,7 +64,7 @@ Without `--all`, only apps under your roots, in a repository with an `orihosts.j
 protected are listed. `orihosts list --all` also shows every other .NET app that listens on a port. Check the
 `ignore` patterns in the user config too.
 
-## "Port ... is taken by pid ..."
+## "Port ... is taken by ..."
 
 Something already listens on a port of the launch profile, so the start was refused (exit code `3`). Find out what:
 
@@ -73,6 +74,17 @@ orihosts port 7401
 
 Stop it, or give the project a new block of ports: `orihosts newport` prints one with the `applicationUrl` value to
 paste into `launchSettings.json`.
+
+When the holder is a host, the message names it: "Port 7401 is taken by shop (pid 41, dev)".
+
+### The port is taken by the main checkout
+
+A worktree copy (`shop@fix-cart`) starts with the same launch settings as the main checkout, so while `shop` runs,
+the copy's ports are taken, and the other way round. The message then says so and how to fix it. Give the copy its
+own ports: `orihosts newport` proposes free ones; put them in the copy's `Properties\launchSettings.json` (in the
+worktree, not in the main checkout), or add a second profile there and start the copy with
+`--launch-profile <profile>`. The same holds for two worktrees of one project. With `--json`, the refused result
+holds `port` (the port, `holderPid`, `holderName`, `holderKind`) and `hint`.
 
 ## A start ends with exit code `4`
 
@@ -84,6 +96,37 @@ orihosts logs shop/api -f
 
 A first build of a large solution can take longer than the wait: raise `start.timeoutSec` in the user config, or
 pass `--timeout`.
+
+## A watch build failed
+
+With `--watch`, a build that fails does not end the host: `dotnet watch` waits for a fix. `start` and `wait` end at
+once with exit code `1` and the outcome `build-failed`, and list the build errors (with `--json`, in `errors`).
+`orihosts list` shows the host as `build failed`, or, when a later change did not build while the app runs, adds
+"last change did not build": the app then runs the code from before that change.
+
+Fix the error and save: `dotnet watch` builds again by itself. Wait for the host right after the save; the wait
+holds until `dotnet watch` has taken the fix in, so it does not report the old errors again. To see what the last
+rebuild printed:
+
+```text
+orihosts wait shop/api
+orihosts logs shop/api --since rebuild
+```
+
+`orihosts stop <name>` ends the watch.
+
+## A wait says `dotnet watch` has not reacted to a file
+
+A source file of the project was saved after the last rebuild, and `dotnet watch` did not react to it within 3
+seconds: it may not watch that file (one the project leaves out), or it missed the save, as it can when the file is
+saved while it restarts the app. The wait ends as things are and names the file (with `--json`, in
+`unseenChange`); the host may still run the code from before it. Save the file again to have `dotnet watch` take it
+in, or restart the host with `orihosts restart <name>`.
+
+Only source files count: code, Razor, styles and scripts, resources, project and MSBuild files, by their extension.
+The files an app writes as it runs (logs, databases, uploads, anything under `App_Data`) never do, nor a `.json`,
+`.txt` or `.md`, nor a file whose time is ahead of the clock. The [`wait`](commands.md#wait) section has the whole
+rule.
 
 ## "... stopped ... without starting"
 

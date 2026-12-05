@@ -14,13 +14,21 @@ orihosts logs api -f     follow a host's output
 orihosts dashboard       the same in a browser
 ```
 
-![The dashboard's Hosts page: two running hosts with health, and the repository's up and down buttons](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-hosts.png)
+![The dashboard's Hosts page: three running hosts with health, one of them protected, and the repository's up and down buttons](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-hosts.png)
+
+The dashboard does what the commands do, on this machine only. Three more of its pages:
+
+| A host, with its output as it is written | The catalog of projects to start | The doctor's report |
+|---|---|---|
+| ![A host's page in the dashboard: its details and its output, streaming](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-host.png) | ![The Catalog page: three projects with their framework, ports and launch profiles](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-catalog.png) | ![The Doctor page: the checks that passed, and warnings about a dotnet run with no app behind it](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-doctor.png) |
+
+More in [Dashboard](#dashboard) below.
 
 Full documentation: <https://oribits.github.io/ori-hosts/>
 
 ## Requirements
 
-- .NET SDK 10 or later.
+- .NET SDK 11 or later.
 - Windows. Linux and macOS are not supported yet.
 
 ## Install
@@ -187,6 +195,11 @@ projects, such as which host depends on which: it prints those as notes and leav
 
 `start`, `stop`, `restart`, `up`, `down`, `build`, `killall`, `tidy`, `clean`, `init` and `ef` take `--dry-run`: they print what they would do and do nothing.
 
+`start`, `stop`, `restart`, `up`, `down` and `build` also take `--json`: standard output then holds one document
+with each host's outcome (`started`, `build-failed`, `skipped`, `stopped`, `built`, …), its address, log
+and, for a failed start or build, the build errors with file and line. What they print as they go moves to
+standard error.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Done. |
@@ -195,13 +208,23 @@ projects, such as which host depends on which: it prints those as notes and leav
 | 3 | Refused: a protected host without `--force`, a guard, a port already taken, a file that already exists. |
 | 4 | The host was still starting when the wait ended. |
 
+## With a coding agent
+
+```
+orihosts init --agent    # once per repository: points CLAUDE.md and AGENTS.md to the guide
+orihosts agent           # the guide the agent reads, for the version installed
+```
+
+A coding agent such as Claude Code then runs the repository's apps with orihosts instead of `dotnet run`: it
+starts a host and waits until it answers, reads the build errors and the log after each change, works on its own
+copy in a worktree, and stops what it started. See
+[Coding agents](https://oribits.github.io/ori-hosts/guide/coding-agents.html).
+
 ## Dashboard
 
 ```
 orihosts dashboard [--port 7390] [--no-open]
 ```
-
-![A host's page in the dashboard: its details and its output, streaming](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-host.png)
 
 It shows the running hosts with live health, a host's details with its output streaming, the repositories with
 *up*, *down* and *build*, the catalog with each project's details, the listening ports with the next free block, the
@@ -212,6 +235,8 @@ running.
 It has a light and a dark theme. By default it follows your system; the switch at the top right picks one, and the
 browser remembers the choice. Press `/` to search the page you are on (hosts by name, PID or port; the catalog;
 the ports), and Esc to clear the search.
+
+![The Hosts page in the dark theme](https://raw.githubusercontent.com/oribits/ori-hosts/main/docs/images/dashboard-hosts-dark.png)
 
 What stays on the command line: `clean` and `ef`, which delete files or change databases; `init` and editing the
 config; `logs --raw`, which shows secrets unmasked; and what only makes sense in a terminal (`watch`, `--json`,
@@ -322,6 +347,9 @@ dotnet run --project src/OriHosts -- list
 - Fixtures, samples and docs use made-up names only. To check them against words that must never be committed,
   list those words one per line in `tests/fixture-denylist.local.txt` (git-ignored).
 - The documentation site is in `docs/` (DocFX).
+- The dashboard screenshots in `docs/images/` are taken by `dotnet run --project tools/Screenshots`. It copies the
+  samples to a folder with a made-up name, starts them with a config of its own, takes the images with Microsoft
+  Edge and stops everything again. Run it after a change to the dashboard's look.
 
 See [CONTRIBUTING.md](https://github.com/oribits/ori-hosts/blob/main/CONTRIBUTING.md) for how to report a bug, send a change and write commit messages.
 

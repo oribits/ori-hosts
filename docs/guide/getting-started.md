@@ -3,7 +3,7 @@
 ## Requirements
 
 - Windows. Starting and stopping hosts uses Windows APIs. Linux and macOS are planned.
-- The .NET SDK, version 10 or later. The tool also runs on newer major versions of the runtime.
+- The .NET SDK, version 11 or later. The tool also runs on newer major versions of the runtime.
 - For [`orihosts ef`](entity-framework.md): the EF Core tools, `dotnet tool install --global dotnet-ef`.
 
 ## Install as a global tool
@@ -86,6 +86,18 @@ orihosts stop shop/Shop.Api
 
 `start` waits until the host answers an HTTP request, then prints its address. `orihosts` with no command lists the
 running hosts.
+
+## See it in the browser
+
+```text
+orihosts dashboard
+```
+
+This opens the [dashboard](dashboard.md) in your browser: the running hosts with their health, each host's output
+as it is written, and buttons for what the commands above do. It runs until you press Ctrl+C. The hosts keep
+running.
+
+![The dashboard's Hosts page: three running hosts with health, one of them protected, and the repository's up and down buttons](../images/dashboard-hosts.png)
 
 ## Add `orihosts.json` to a repository
 

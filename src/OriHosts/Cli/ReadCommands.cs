@@ -10,6 +10,7 @@ using OriHosts.Logs;
 using OriHosts.Net;
 using OriHosts.Platform;
 using OriHosts.Ports;
+using OriHosts.State;
 using Spectre.Console;
 
 namespace OriHosts.Cli;
@@ -272,7 +273,14 @@ public static partial class ReadCommands
                 entry = running[0].Entry;
             }
             else {
-                running = await workspace.RunningAsync(wanted, all: true, cancellation: cancellation);
+                // The host of that very name, not its worktree copies, which have projects of their own.
+                running = workspace.SelectOneRunning(
+                    await workspace.RunningAsync(all: true, health: false, cancellation: cancellation),
+                    wanted);
+                if (running.Count > 0) {
+                    await workspace.Probe.CheckAsync(running, TimeSpan.FromMilliseconds(workspace.Config.Health.TimeoutMs), cancellation);
+                }
+
                 entry = running.FirstOrDefault(h => h.Entry is not null)?.Entry ?? workspace.FindEntries(wanted).FirstOrDefault();
             }
 
@@ -285,13 +293,14 @@ public static partial class ReadCommands
                 return ExitCodes.Ok;
             }
 
-            WriteInfo(context, entry, running);
+            // A run that has ended, started under this very name, still has its record and its logs.
+            WriteInfo(context, entry, running, running.Count == 0 ? workspace.RecordNamed(wanted) : null);
             return ExitCodes.Ok;
         }));
         return command;
     }
 
-    private static void WriteInfo(CliContext context, CatalogEntry? entry, IReadOnlyList<RunningHost> running)
+    private static void WriteInfo(CliContext context, CatalogEntry? entry, IReadOnlyList<RunningHost> running, RunState? ended)
     {
         IAnsiConsole console = context.Console;
         HostWorkspace workspace = context.Workspace;
@@ -350,14 +359,24 @@ public static partial class ReadCommands
             }
 
             Line("Started by", host.Launcher.Kind + (host.Launcher.Pid is { } launcher ? $" (pid {launcher})" : ""));
-            Line("Runs", host.App);
-            if (File.Exists(host.App)) {
-                DateTime built = File.GetLastWriteTime(host.App);
-                Line("Built", $"{built:yyyy-MM-dd HH:mm} ({Render.Span(now - built)} ago)");
+            if (host.WatchPhase is { } phase) {
+                Line("Watch", phase + (host.LastBuildFailed ? "; the last change did not build" : ""), host.LastBuildFailed ? "red" : "");
             }
 
-            if (Configuration().Match(host.App) is { Success: true } configuration) {
-                Line("Configuration", configuration.Groups[1].Value);
+            if (host.Pending) {
+                // No app yet: the pid is the dotnet run or watch, and there is nothing built to show.
+                Line("App", "none yet (the pid is its dotnet run or watch)");
+            }
+            else {
+                Line("Runs", host.App);
+                if (File.Exists(host.App)) {
+                    DateTime built = File.GetLastWriteTime(host.App);
+                    Line("Built", $"{built:yyyy-MM-dd HH:mm} ({Render.Span(now - built)} ago)");
+                }
+
+                if (Configuration().Match(host.App) is { Success: true } configuration) {
+                    Line("Configuration", configuration.Groups[1].Value);
+                }
             }
 
             Line("Resources", $"{host.MemoryMb:N0} MB, {host.Threads} threads, {host.Handles:N0} handles, CPU {Render.Span(host.CpuTime)}");
@@ -368,7 +387,7 @@ public static partial class ReadCommands
             }
         }
 
-        IReadOnlyList<LogFile> logs = new LogLocator(workspace.Paths.LogDir).Find(title, entry, running.FirstOrDefault());
+        IReadOnlyList<LogFile> logs = new LogLocator(workspace.Paths.LogDir).Find(title, entry, running.FirstOrDefault(), ended);
         if (logs.Count > 0) {
             console.WriteLine();
             foreach (LogFile log in logs) {

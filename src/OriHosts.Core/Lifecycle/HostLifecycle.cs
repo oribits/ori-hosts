@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
@@ -16,6 +15,20 @@ namespace OriHosts.Lifecycle;
 public sealed class HostRefusedException : Exception
 {
     public HostRefusedException(string message) : base(message) { }
+
+    /// <summary>The port a start was refused for, when it was refused for a port.</summary>
+    public int? Port { get; init; }
+
+    public int? HolderPid { get; init; }
+
+    /// <summary>The host that holds the port, or else its process's name.</summary>
+    public string? HolderName { get; init; }
+
+    /// <summary>The holder's kind (dev, worktree…) when it is a host.</summary>
+    public string? HolderKind { get; init; }
+
+    /// <summary>What to do about it, when there is more to say than the message.</summary>
+    public string? Hint { get; init; }
 }
 
 public sealed record StartOptions
@@ -33,6 +46,28 @@ public sealed record StartPreparation(LaunchPlan? Plan, IReadOnlyList<RunningHos
 
 public sealed record Launched(LaunchPlan Plan, int SupervisorPid, DateTime Since, bool ExpectsPort);
 
+/// <summary>
+/// The host to wait for: the app of its project (or, with no project, one run from its folder), started at or after
+/// <paramref name="Since"/> when that is given. With a supervisor, the app under that supervisor; and while the
+/// supervisor runs and no app has come, the host is still on its way.
+/// </summary>
+public sealed record WaitTarget(string Name, string Directory, string? Project, DateTime? Since, int? SupervisorPid, bool ExpectsPort)
+{
+    public static WaitTarget From(Launched launched) => new(
+        launched.Plan.Name,
+        launched.Plan.WorkingDirectory,
+        launched.Plan.Project,
+        launched.Since,
+        launched.SupervisorPid,
+        launched.ExpectsPort);
+}
+
+/// <summary>
+/// How long to wait, and what counts as ready. Without <paramref name="Healthy"/> any HTTP answer will do; with it, only
+/// an answer below 500 (as <see cref="HostStatus.Up"/> means everywhere), and a 5xx at the limit is unhealthy.
+/// </summary>
+public sealed record WaitOptions(TimeSpan Limit, bool Healthy = false);
+
 public enum StartupOutcome
 {
     /// <summary>It answers HTTP.</summary>
@@ -41,14 +76,27 @@ public enum StartupOutcome
     /// <summary>Its process runs; it has no address to ask.</summary>
     Running,
 
-    /// <summary>It ended before it started.</summary>
+    /// <summary>It ended before it started; under watch, its app ended and watch waits for a change.</summary>
     Failed,
 
     /// <summary>Time ran out; it keeps going.</summary>
     StillStarting,
+
+    /// <summary>Under dotnet watch, the code did not build: watch waits for a fix.</summary>
+    BuildFailed,
+
+    /// <summary>Asked to be healthy, it answered only with server errors (5xx) until time ran out.</summary>
+    Unhealthy,
 }
 
-public sealed record StartupResult(StartupOutcome Outcome, RunningHost? Host, string Phase, TimeSpan Elapsed);
+public sealed record StartupResult(StartupOutcome Outcome, RunningHost? Host, string Phase, TimeSpan Elapsed)
+{
+    /// <summary>
+    /// Under dotnet watch: a file saved after the last change watch took in, which watch did not react to in time
+    /// (<see cref="SourceChanges.NoticeTime"/>). What the host does may be from before it. Null when there is none.
+    /// </summary>
+    public string? NotTakenIn { get; init; }
+}
 
 /// <summary>How this tool is run again as a supervisor: the program, and the arguments that come before its own.</summary>
 public sealed record SelfCommand(string File, IReadOnlyList<string> Arguments);
@@ -57,6 +105,11 @@ public sealed record SelfCommand(string File, IReadOnlyList<string> Arguments);
 public sealed class HostLifecycle
 {
     public const string SupervisorCommandName = "__run";
+
+    private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(1500);
+
+    // While dotnet watch is at a change (or has yet to see one) and the app answers: it is about to be done.
+    private static readonly TimeSpan QuickPoll = TimeSpan.FromMilliseconds(400);
 
     private readonly HostWorkspace _workspace;
     private readonly IDetachedSpawner _spawner;
@@ -68,6 +121,9 @@ public sealed class HostLifecycle
         _spawner = spawner;
         _self = self;
     }
+
+    /// <summary>The clock a wait counts its time and makes its pauses by.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// Works out what starting a name means and checks it may go ahead. Changes nothing, so a dry run can stop here.
@@ -100,9 +156,12 @@ public sealed class HostLifecycle
         bool expectsPort = settings?.ProcessHealth != true;
         DiscoveryInput snapshot = _workspace.TakeSnapshot();
         IReadOnlyList<int> wanted = UrlPorts.PortsOf(profile?.Urls ?? []);
+        // A run still on its way (pending) is not running yet: the record check below refuses a second start of it.
         var same = _workspace.Discovery.Discover(snapshot)
-            .Where(h => h.Kind == HostKind.Dev && h.Entry is not null && PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
-            .Where(h => wanted.Count == 0 || h.Ports.Any(wanted.Contains))
+            .Where(h => h.Kind is HostKind.Dev or HostKind.Worktree &&
+                h.Entry is not null &&
+                PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
+            .Where(h => !h.Pending && (wanted.Count == 0 || h.Ports.Any(wanted.Contains)))
             .ToList();
         if (same.Count > 0) {
             return new StartPreparation(null, same, Protected: false, expectsPort && wanted.Count > 0);
@@ -121,7 +180,7 @@ public sealed class HostLifecycle
             EnsureGuardsPass(containing);
         }
 
-        EnsurePortsFree(snapshot, wanted);
+        EnsurePortsFree(snapshot, wanted, entry);
 
         var arguments = new List<string>(watch ? ["watch", "--non-interactive", "run"] : ["run"]) { "--project", entry.ProjectFile };
         if (profile is not null) {
@@ -147,8 +206,28 @@ public sealed class HostLifecycle
         };
 
         // One run per host: the record and the logs go by the host's name, so a second run (another profile, or
-        // a start typed again while the first still builds) would take them from the first.
-        if (_workspace.States.Get(plan.Id) is { Exited: false } current && _workspace.Killer.IsRunning(current.SupervisorPid)) {
+        // a start typed again while the first still builds) would take them from the first. Two names can make the
+        // same file name too (shop/web and shop@web), and the second would take the first's. A run of the same
+        // project under another name (started by path before the catalog named it) is that host too.
+        bool Live(RunState s) => RunLiveness.Runs(s, _workspace.Killer.IsRunning, snapshot.Processes);
+        RunState? current = _workspace.States.Get(plan.Id) is { } named && Live(named) ?
+            named :
+            _workspace.States.All().FirstOrDefault(s =>
+                Live(s) && s.Project is { } project && PathUtil.SamePath(project, entry.ProjectFile));
+        if (current is not null) {
+            bool sameName = string.Equals(current.Name, entry.Name, StringComparison.OrdinalIgnoreCase);
+            if (!sameName && current.Project is { } project && PathUtil.SamePath(project, entry.ProjectFile)) {
+                throw new HostRefusedException(
+                    $"{entry.Name} is already started by orihosts as {current.Name}, and is still building or running. " +
+                    $"'orihosts stop {current.Name}' first, or 'orihosts restart {current.Name}'.");
+            }
+
+            if (!sameName) {
+                throw new HostRefusedException(
+                    $"{entry.Name} would share its record and logs ({plan.Id}) with {current.Name}, which orihosts started " +
+                    $"and which still runs. 'orihosts stop {current.Name}' first, or start this one by another name.");
+            }
+
             throw new HostRefusedException(
                 $"{entry.Name} is already started by orihosts" +
                 $"{(current.Profile is null ? "" : $" with profile {current.Profile}")} and is still building or running. " +
@@ -182,7 +261,7 @@ public sealed class HostLifecycle
         }
 
         EnsureGuardsPass(guard);
-        EnsurePortsFree(snapshot, guard.Ports);
+        EnsurePortsFree(snapshot, guard.Ports, null);
         LaunchPlan plan = NewPlan(guard.Name, exe, [], guard.Path, guard.Start.Env);
         return new StartPreparation(plan, [], Protected: true, guard.Ports.Count > 0);
     }
@@ -246,18 +325,65 @@ public sealed class HostLifecycle
         };
     }
 
-    /// <summary>The one place that refuses a start because a port is taken.</summary>
-    private static void EnsurePortsFree(DiscoveryInput snapshot, IEnumerable<int> ports)
+    /// <summary>
+    /// The one place that refuses a start because a port is taken. The refusal names what holds the port: a host by
+    /// its name and kind, anything else by its process. When the two are a worktree copy and the main checkout of
+    /// one project, it says how to give the copy ports of its own.
+    /// </summary>
+    private void EnsurePortsFree(DiscoveryInput snapshot, IEnumerable<int> ports, CatalogEntry? starting)
     {
         foreach (int port in ports) {
-            if (PortAllocator.Holder(snapshot.Listeners, port) is { } holder) {
-                string name = snapshot.Processes.TryGetValue(holder.Pid, out ProcessInfo? process) ?
-                    $" ({Path.GetFileNameWithoutExtension(process.Name)})" :
-                    "";
-                throw new HostRefusedException($"Port {port} is taken by pid {holder.Pid}{name}. 'orihosts port {port}' says more.");
+            if (PortAllocator.Holder(snapshot.Listeners, port) is not { } holder) {
+                continue;
             }
+
+            RunningHost? host = _workspace.Discovery.Discover(snapshot, all: true).FirstOrDefault(h => h.Pid == holder.Pid);
+            if (host is null) {
+                string? process = snapshot.Processes.TryGetValue(holder.Pid, out ProcessInfo? info) ?
+                    Path.GetFileNameWithoutExtension(info.Name) :
+                    null;
+                string by = $"Port {port} is taken by pid {holder.Pid}{(process is null ? "" : $" ({process})")}.";
+                throw new HostRefusedException($"{by} 'orihosts port {port}' says more.") {
+                    Port = port,
+                    HolderPid = holder.Pid,
+                    HolderName = process,
+                };
+            }
+
+            string kind = host.Kind.ToString().ToLowerInvariant();
+            string taken = $"Port {port} is taken by {host.Name} (pid {holder.Pid}, {kind}).";
+            string? hint = IsWorktreePair(starting, host.Entry) ?
+                "In a worktree, give this copy its own ports: 'orihosts newport' proposes free ones; put them in the " +
+                "copy's launchSettings.json or pick another profile with --launch-profile." :
+                null;
+            throw new HostRefusedException(hint is null ? $"{taken} 'orihosts port {port}' says more." : $"{taken} {hint}") {
+                Port = port,
+                HolderPid = holder.Pid,
+                HolderName = host.Name,
+                HolderKind = kind,
+                Hint = hint,
+            };
         }
     }
+
+    /// <summary>True when one of the two is a worktree copy of the other's project, or both are copies of one project.</summary>
+    private static bool IsWorktreePair(CatalogEntry? a, CatalogEntry? b)
+    {
+        if (a is null || b is null || (a.Worktree is null && b.Worktree is null)) {
+            return false;
+        }
+
+        return PathUtil.SamePath(
+            WorktreeLocation.MapToMain(a.ProjectFile) ?? a.ProjectFile,
+            WorktreeLocation.MapToMain(b.ProjectFile) ?? b.ProjectFile);
+    }
+
+    /// <summary>
+    /// The project to start a host again from: the one it runs from (a worktree copy's own), under the name its run was
+    /// started under when this tool started it, so that a restart keeps its name, record and logs.
+    /// </summary>
+    public static CatalogEntry? RestartEntry(RunningHost host) =>
+        host is { Entry: { } entry, Run: { } run } ? entry with { Name = run.Name } : host.Entry;
 
     /// <summary>Starts the plan under a supervisor of its own and returns at once.</summary>
     public Launched Launch(StartPreparation preparation)
@@ -290,50 +416,102 @@ public sealed class HostLifecycle
     }
 
     /// <summary>
-    /// Waits until a .NET process started from the plan's folder answers HTTP (or simply runs, when it has no address);
-    /// or its supervisor ends with no app; or time runs out.
+    /// Waits until the target's app answers HTTP (or simply runs, when it has no address); or its supervisor ends with
+    /// no app; or dotnet watch says the code did not build, or that the app ended; or time runs out. The phase it is in
+    /// (building, starting, answering) goes to <paramref name="onPhase"/>, with whether it changed.
+    /// <para>
+    /// Under dotnet watch the app is not ready while watch is at a change (it builds, or applies it), and none of
+    /// these ends counts while a file was saved after the last change watch took in: watch gets
+    /// <see cref="SourceChanges.NoticeTime"/> to react to it, after which the wait ends as things are and names the
+    /// file (<see cref="StartupResult.NotTakenIn"/>).
+    /// </para>
     /// </summary>
     public async Task<StartupResult> WaitAsync(
-        Launched launched,
-        TimeSpan limit,
+        WaitTarget target,
+        WaitOptions options,
         Action<string, bool>? onPhase = null,
         CancellationToken cancellation = default)
     {
-        var clock = Stopwatch.StartNew();
+        long began = Time.GetTimestamp();
         string phase = "";
-        string directory = launched.Plan.WorkingDirectory;
+        bool serverError = false;
+        var changes = new UnseenChanges();
         while (true) {
-            RunningHost? app = _workspace.Discovery.Discover(_workspace.TakeSnapshot())
-                .FirstOrDefault(h => PathUtil.IsUnder(h.App, directory) && h.Started >= launched.Since);
-            if (app is null && !_workspace.Killer.IsRunning(launched.SupervisorPid)) {
-                return new StartupResult(StartupOutcome.Failed, null, phase, clock.Elapsed);
+            TimeSpan elapsed = Time.GetElapsedTime(began);
+            StartupResult Result(StartupOutcome outcome, RunningHost? host) =>
+                new(outcome, host, phase, elapsed) { NotTakenIn = changes.NotTakenIn };
+
+            var mine = _workspace.Discovery.Discover(_workspace.TakeSnapshot()).Where(h => IsTarget(h, target)).ToList();
+            RunningHost? app = mine.FirstOrDefault(h => !h.Pending);
+            RunningHost? pending = mine.FirstOrDefault(h => h.Pending);
+            bool supervised = target.SupervisorPid is { } supervisor && _workspace.Killer.IsRunning(supervisor);
+            if (app is null && pending is null && !supervised) {
+                return Result(StartupOutcome.Failed, null);
             }
 
-            string now = app is null ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
+            // Under watch, a file saved since the last change it took in: what it says now may be from before that file.
+            bool unseen = (app ?? pending) is { } watched && changes.Hold(watched, elapsed);
+
+            // Under watch, nothing more will come until a file changes: a build that failed, or an app that ended.
+            if (!unseen && app is { WatchPhase: WatchPhase.BuildFailed } or { LastBuildFailed: true }) {
+                return Result(StartupOutcome.BuildFailed, app);
+            }
+
+            if (!unseen && app is null && pending?.Status is HostStatus.BuildFailed or HostStatus.Waiting) {
+                StartupOutcome ended = pending.Status == HostStatus.BuildFailed ? StartupOutcome.BuildFailed : StartupOutcome.Failed;
+                return Result(ended, pending);
+            }
+
+            // Under watch, an app that answers while watch builds or applies a change still runs the code from before it.
+            bool busy = unseen || app is { WatchPhase: WatchPhase.Building };
+            // "waiting for watch": dotnet watch has yet to react to a file saved after its last change.
+            string now = unseen ? "waiting for watch" : app is null || busy ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
             onPhase?.Invoke(now, now != phase);
             phase = now;
 
-            if (app is not null && app.Ports.Count > 0) {
+            if (!busy && app is not null && app.Ports.Count > 0) {
                 await _workspace.Probe.CheckAsync([app], TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
-                if (app.Status is HostStatus.Up or HostStatus.Error) {
-                    return new StartupResult(StartupOutcome.Up, app, phase, clock.Elapsed);
+                serverError = app.Status == HostStatus.Error;
+                if (app.Status == HostStatus.Up || (serverError && !options.Healthy)) {
+                    return Result(StartupOutcome.Up, app);
                 }
 
                 if (app.Status == HostStatus.Running) {
-                    return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
+                    return Result(StartupOutcome.Running, app);
                 }
             }
-            else if (app is not null && !launched.ExpectsPort && DateTime.Now - app.Started > TimeSpan.FromSeconds(2)) {
+            else if (!busy && app is not null && !target.ExpectsPort && DateTime.Now - app.Started > TimeSpan.FromSeconds(2)) {
                 // A worker: nothing to ask, so running for a moment without falling over is as good as it gets.
-                return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
+                return Result(StartupOutcome.Running, app);
             }
 
-            if (clock.Elapsed > limit) {
-                return new StartupResult(StartupOutcome.StillStarting, app, phase, clock.Elapsed);
+            if (elapsed > options.Limit) {
+                // Healthy was asked for and the last answer was a server error: it answers, but not well.
+                return Result(serverError ? StartupOutcome.Unhealthy : StartupOutcome.StillStarting, app ?? pending);
             }
 
-            await Task.Delay(1500, cancellation).ConfigureAwait(false);
+            await Task.Delay(busy ? QuickPoll : Poll, Time, cancellation).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Whether a host is the one waited for. Under a supervisor that says which run it belongs to, that decides; else
+    /// its project file, so a worktree copy is never taken for the main checkout's project at the repository root (nor
+    /// the other way round); else, with no project, the folder it runs from.
+    /// </summary>
+    private static bool IsTarget(RunningHost host, WaitTarget target)
+    {
+        if (target.Since is { } since && !(host.Started >= since)) {
+            return false;
+        }
+
+        if (target.SupervisorPid is { } supervisor && host.SupervisorPid is { } owner) {
+            return owner == supervisor;
+        }
+
+        return target.Project is not null && host.Entry is not null ?
+            PathUtil.SamePath(host.Entry.ProjectFile, target.Project) :
+            PathUtil.IsUnder(host.App, target.Directory);
     }
 
     /// <summary>
@@ -390,14 +568,18 @@ public sealed class HostLifecycle
         return false;
     }
 
-    /// <summary>Removes the records of hosts whose supervisor is gone. Returns how many.</summary>
+    /// <summary>
+    /// Removes the records of hosts whose supervisor is gone, its pid unused or taken by a process started since (see
+    /// <see cref="RunLiveness"/>). Returns how many.
+    /// </summary>
     public int Prune()
     {
         int removed = 0;
-        foreach (RunState? state in _workspace.States.All().Where(s => s.Exited || !_workspace.Killer.IsRunning(s.SupervisorPid))) {
+        IReadOnlyDictionary<int, ProcessInfo> processes = _workspace.Processes.Snapshot();
+        foreach (RunState? state in _workspace.States.All().Where(s => !RunLiveness.Runs(s, _workspace.Killer.IsRunning, processes))) {
             _workspace.States.Delete(state.Id);
             try {
-                File.Delete(Path.Combine(_workspace.Paths.StateDir, state.Id + ".plan"));
+                File.Delete(LaunchPlanFile.PathFor(_workspace.Paths.StateDir, state.Id));
             }
             catch (IOException) {
             }

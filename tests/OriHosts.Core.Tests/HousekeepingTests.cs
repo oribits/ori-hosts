@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
@@ -39,6 +41,52 @@ public class BuildOutputCleanerTests
         Assert.False(Directory.Exists(temp.PathTo("shop", "bin")));
         Assert.True(File.Exists(temp.PathTo("notes", "bin", "keep.txt")));
         Assert.True(File.Exists(busyApp));
+    }
+
+    [Fact]
+    public void The_build_output_of_a_helper_process_under_a_started_run_is_kept_too()
+    {
+        using var temp = new TempFolder();
+        string project = temp.Write(Path.Combine("Shop.Web", "Shop.Web.csproj"), "<Project />");
+        string web = temp.Write(Path.Combine("Shop.Web", "bin", "Debug", "Shop.Web.exe"), "x");
+        temp.Write(Path.Combine("Shop.Helper", "Shop.Helper.csproj"), "<Project />");
+        string helper = temp.Write(Path.Combine("Shop.Helper", "bin", "Debug", "Shop.Helper.exe"), "x");
+
+        // A supervisor (200) runs dotnet run (201), whose app (202) starts a helper of another project (203).
+        var processes = new Dictionary<int, ProcessInfo>();
+        Process(200, 1, @"C:\Tools\orihosts\orihosts.exe", "orihosts supervise");
+        Process(201, 200, @"C:\dotnet\dotnet.exe", "dotnet run");
+        Process(202, 201, web, "");
+        Process(203, 202, helper, "");
+        var run = new RunState {
+            Id = "shop",
+            Name = "shop",
+            Project = project,
+            WorkingDirectory = temp.PathTo("Shop.Web"),
+            Log = "shop.log",
+            ErrorLog = "shop.err.log",
+            SupervisorPid = 200,
+            ChildPid = 201,
+        };
+        var config = new UserConfig { Roots = [temp.Root] };
+        var discovery = new HostDiscovery(new DotNetAppIdentifier(_ => true));
+        IReadOnlyList<RunningHost> hosts = discovery.Discover(new DiscoveryInput(config, processes, [], [], [run]), all: true);
+
+        CleanPlan plan = BuildOutputCleaner.Plan(temp.Root, config, hosts, force: false);
+
+        Assert.Empty(plan.Targets);
+        var kept = plan.Kept.Select(k => (k.Path, k.Pid)).Order().ToList();
+        Assert.Equal([(temp.PathTo("Shop.Helper", "bin"), 203), (temp.PathTo("Shop.Web", "bin"), 202)], kept);
+
+        void Process(int pid, int parent, string exe, string commandLine) =>
+            processes[pid] = new ProcessInfo {
+                Pid = pid,
+                ParentPid = parent,
+                Name = Path.GetFileName(exe),
+                ExecutablePath = exe,
+                RawCommandLine = commandLine,
+                Started = new DateTime(2026, 1, 5, 9, 0, 0).AddMinutes(pid - 200),
+            };
     }
 
     [Fact]
@@ -215,6 +263,42 @@ public class DoctorTests
     }
 
     [Fact]
+    public void Every_launcher_of_a_dotnet_watch_chain_belongs_to_its_host_running_or_pending()
+    {
+        const string sdkDotnet = @"C:\Program Files\dotnet\dotnet.exe";
+        const string watchDll =
+            @"""C:\Program Files\dotnet\sdk\11.0.100\DotnetTools\dotnet-watch\11.0.100\tools\net11.0\any\dotnet-watch.dll""";
+        var processes = new FakeProcessInspector();
+
+        // shop runs: dotnet watch, its dotnet-watch.dll, the dotnet run it starts, then the app.
+        processes.Add(30, sdkDotnet, "dotnet watch --non-interactive run");
+        processes.Add(31, sdkDotnet, $"dotnet {watchDll} --non-interactive run", parent: 30);
+        processes.Add(32, sdkDotnet, "dotnet run --no-build -e DOTNET_WATCH=1", parent: 31);
+        processes.Add(33, @"C:\Code\shop\bin\Debug\net11.0\Shop.exe", parent: 32);
+
+        // billing builds: its host is the dotnet watch, and the dotnet-watch.dll under it has no app yet.
+        processes.Add(40, sdkDotnet, "dotnet watch --non-interactive run");
+        processes.Add(41, sdkDotnet, $"dotnet {watchDll} --non-interactive run", parent: 40);
+        var shop = new RunningHost {
+            Name = "shop",
+            Pid = 33,
+            Kind = HostKind.Dev,
+            App = "x",
+            Launcher = new Launcher(30, Launcher.DotnetWatch),
+        };
+        var billing = new RunningHost {
+            Name = "billing",
+            Pid = 40,
+            Kind = HostKind.Dev,
+            App = "x",
+            Launcher = new Launcher(null, Launcher.DotnetWatch),
+            Pending = true,
+        };
+
+        Assert.Empty(Run<OrphanLauncherCheck>(Context(hosts: [shop, billing], processes: processes)));
+    }
+
+    [Fact]
     public void Exposed_worktree_long_running_and_unhealthy_hosts_are_warned_about()
     {
         var exposed = new RunningHost {
@@ -338,6 +422,36 @@ public class LaunchTests
     [Fact]
     public void State_ids_are_safe_file_names() =>
         Assert.Equal("billing_Api_fix", RunStateStore.IdFor("billing/Api@fix"));
+
+    [Fact]
+    public void A_record_that_may_not_be_read_is_left_out_not_thrown()
+    {
+        if (!OperatingSystem.IsWindows()) {
+            return;
+        }
+
+        using var temp = new TempFolder();
+        var store = new RunStateStore(temp.PathTo("state"));
+        RunState Record(string id) =>
+            new() { Id = id, Name = id, WorkingDirectory = @"C:\Code\shop", Log = id + ".log", ErrorLog = id + ".err.log" };
+        store.Save(Record("shop"));
+        store.Save(Record("worker"));
+
+        // Reading the worker's record is denied to this user.
+        var file = new FileInfo(store.FileFor("worker"));
+        FileSecurity security = file.GetAccessControl();
+        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ReadData, AccessControlType.Deny);
+        security.AddAccessRule(deny);
+        file.SetAccessControl(security);
+        try {
+            Assert.Equal(["shop"], store.All().Select(s => s.Id));
+            Assert.Null(store.Get("worker"));
+        }
+        finally {
+            security.RemoveAccessRule(deny);
+            file.SetAccessControl(security);
+        }
+    }
 }
 
 public class LogTests

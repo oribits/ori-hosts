@@ -57,6 +57,7 @@ public static class DoctorRunner
         new WorktreeHostCheck(),
         new LongRunningCheck(),
         new OrphanLauncherCheck(),
+        new WatchBuildCheck(),
         new StaleStateCheck(),
         new PortClashCheck(),
         new ClaimedPortHeldCheck(),
@@ -78,6 +79,7 @@ public static class DoctorRunner
         $"{host.Status switch {
             HostStatus.NoAnswer => "no answer",
             HostStatus.NoPort => "no port",
+            HostStatus.BuildFailed => "build failed",
             var s => s.ToString().ToLowerInvariant(),
         }} {host.Health?.Code}"
             .TrimEnd();

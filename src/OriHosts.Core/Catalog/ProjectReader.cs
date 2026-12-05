@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using OriHosts.Discovery;
 using OriHosts.Io;
 using OriHosts.Net;
 
@@ -23,13 +24,23 @@ public static partial class ProjectReader
         string file = Path.GetFullPath(projectFile);
         string dir = Path.GetDirectoryName(file)!;
         string repo = PathUtil.FindRepoRoot(dir);
+        string repoName = Path.GetFileName(repo);
+        string? tree = null;
+        if (WorktreeLocation.TryParse(file, out string mainRepo, out string treeName, out _)) {
+            // A worktree copy belongs to its tree, and goes by the main checkout's name.
+            tree = treeName;
+            repo = PathUtil.Normalize(WorktreeLocation.Root(mainRepo, treeName));
+            repoName = Path.GetFileName(PathUtil.Normalize(mainRepo));
+        }
+
         IReadOnlyList<LaunchProfile> profiles = ReadProfiles(Path.Combine(dir, LaunchSettingsRelativePath));
         return new CatalogEntry {
             Project = Path.GetFileNameWithoutExtension(file),
             ProjectFile = file,
             ProjectDir = dir,
             Repo = repo,
-            RepoName = Path.GetFileName(repo),
+            RepoName = repoName,
+            Worktree = tree,
             Framework = ReadFramework(file, dir, repo),
             Profiles = profiles,
             Ports = UrlPorts.PortsOf(profiles.SelectMany(p => p.Urls)),

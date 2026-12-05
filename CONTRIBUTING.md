@@ -36,6 +36,8 @@ Open an issue. For a bug, say what you ran, what you expected and what happened,
 
 For a large change, open an issue first so we can agree on the approach before you put in the work.
 
+Working with a coding agent? [CLAUDE.md](CLAUDE.md) tells it how to build, test and run this repository.
+
 ## Rules the build and the review check
 
 - **Warnings are errors**, formatting included (`.editorconfig`, Roslynator.Formatting.Analyzers). `dotnet format`

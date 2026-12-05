@@ -19,7 +19,7 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.1xx'
 
       - name: Version from the tag
         id: version
@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.1xx'
 
       # Trusted publishing: nuget.org gives this run a key that lasts an hour. No long-lived key is stored here.
       - name: Sign in to nuget.org

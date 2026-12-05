@@ -14,19 +14,31 @@ public sealed record CommandResult(int ExitCode, string Output, string Error)
 /// <summary>Runs the tools this one builds on: dotnet, git.</summary>
 public interface ICommandRunner
 {
-    /// <summary>Runs a command to its end. Exit code -1 means it could not be started or did not finish in time.</summary>
-    CommandResult Run(string file, IEnumerable<string> arguments, string? workingDirectory = null, TimeSpan? timeout = null);
+    /// <summary>
+    /// Runs a command to its end. Exit code -1 means it could not be started or did not finish in time. Cancelled, it
+    /// ends the command and everything it started, and throws <see cref="OperationCanceledException"/>.
+    /// </summary>
+    CommandResult Run(
+        string file,
+        IEnumerable<string> arguments,
+        string? workingDirectory = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellation = default);
 
     /// <summary>
     /// Runs a command with this console as its own, so a person sees it work (a build). Returns its exit code; -1 when it
-    /// could not start.
+    /// could not start. Cancelled, it ends the command as <see cref="Run"/> does.
     /// </summary>
-    int RunAttached(string file, IEnumerable<string> arguments, string? workingDirectory = null);
+    int RunAttached(string file, IEnumerable<string> arguments, string? workingDirectory = null, CancellationToken cancellation = default);
 }
 
 public sealed class CommandRunner : ICommandRunner
 {
-    public int RunAttached(string file, IEnumerable<string> arguments, string? workingDirectory = null)
+    public int RunAttached(
+        string file,
+        IEnumerable<string> arguments,
+        string? workingDirectory = null,
+        CancellationToken cancellation = default)
     {
         var info = new ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = workingDirectory ?? "" };
         foreach (string argument in arguments) {
@@ -39,7 +51,11 @@ public sealed class CommandRunner : ICommandRunner
                 return -1;
             }
 
-            process.WaitForExit();
+            using (cancellation.Register(() => End(process))) {
+                process.WaitForExit();
+            }
+
+            cancellation.ThrowIfCancellationRequested();
             return process.ExitCode;
         }
         catch (Win32Exception) {
@@ -47,7 +63,12 @@ public sealed class CommandRunner : ICommandRunner
         }
     }
 
-    public CommandResult Run(string file, IEnumerable<string> arguments, string? workingDirectory = null, TimeSpan? timeout = null)
+    public CommandResult Run(
+        string file,
+        IEnumerable<string> arguments,
+        string? workingDirectory = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellation = default)
     {
         var info = new ProcessStartInfo(file) {
             RedirectStandardOutput = true,
@@ -66,10 +87,16 @@ public sealed class CommandRunner : ICommandRunner
                 return new CommandResult(-1, "", $"{file} did not start.");
             }
 
-            Task<string> output = process.StandardOutput.ReadToEndAsync();
-            Task<string> error = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(timeout ?? TimeSpan.FromMinutes(2))) {
-                process.Kill(entireProcessTree: true);
+            Task<string> output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            Task<string> error = process.StandardError.ReadToEndAsync(CancellationToken.None);
+            bool finished;
+            using (cancellation.Register(() => End(process))) {
+                finished = process.WaitForExit(timeout ?? TimeSpan.FromMinutes(2));
+            }
+
+            cancellation.ThrowIfCancellationRequested();
+            if (!finished) {
+                End(process);
                 return new CommandResult(-1, "", $"{file} did not finish in time.");
             }
 
@@ -78,6 +105,20 @@ public sealed class CommandRunner : ICommandRunner
         }
         catch (Win32Exception e) {
             return new CommandResult(-1, "", $"{file} could not be started: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Ends a command and everything it started; one that has ended already is left as it is. Runs in a cancellation
+    /// callback too, so it never throws: what cannot be ended (a process of the tree that refuses, or is ending) is left.
+    /// </summary>
+    private static void End(Process process)
+    {
+        try {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception or AggregateException or NotSupportedException) {
+            // It ended by itself in the meantime, or it is ending; or a process under it could not be ended.
         }
     }
 }

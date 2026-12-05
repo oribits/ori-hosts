@@ -5,6 +5,7 @@ using OriHosts.Io;
 using OriHosts.Lifecycle;
 using OriHosts.Platform;
 using OriHosts.Security;
+using OriHosts.State;
 using OriHosts.Tools;
 
 namespace OriHosts.Doctor;
@@ -83,19 +84,49 @@ internal sealed class LongRunningCheck : ICheck
                 $"{h.Name} (pid {h.Pid}) has been up {DoctorRunner.Span(h.Uptime(context.Now)!.Value)}."));
 }
 
-/// <summary>A dotnet run or watch with no running app under it: building, or left behind.</summary>
+/// <summary>
+/// A host under dotnet watch whose code did not build (with no app, or with an app on the code from before the change),
+/// or whose app ended and waits for a change. A pending host is not also an orphan launcher: its pid is a host's.
+/// </summary>
+internal sealed class WatchBuildCheck : ICheck
+{
+    public IEnumerable<Finding> Run(DoctorContext context)
+    {
+        foreach (RunningHost host in context.Hosts) {
+            string? said = host switch {
+                { Status: HostStatus.BuildFailed } =>
+                    "did not build under dotnet watch and no app runs; it waits for a fix.",
+                { LastBuildFailed: true } =>
+                    "runs, but its last change did not build: the app goes on with the code from before it.",
+                { Status: HostStatus.Waiting } =>
+                    "has no app: it ended, and dotnet watch waits for a file to change before it starts it again.",
+                _ => null,
+            };
+            if (said is not null) {
+                yield return new Finding(
+                    Section.Hosts,
+                    Severity.Warning,
+                    $"{host.Name} (pid {host.Pid}) {said} 'orihosts logs {host.Name}' shows why.");
+            }
+        }
+    }
+}
+
+/// <summary>
+/// A dotnet run or watch with no running app under it: building, or left behind. dotnet watch starts a chain (dotnet
+/// watch, its dotnet-watch.dll, a dotnet run, then the app), so a launcher anywhere above a host, or below the launcher
+/// or pending host a host is known by, belongs to that host.
+/// </summary>
 internal sealed class OrphanLauncherCheck : ICheck
 {
     public IEnumerable<Finding> Run(DoctorContext context)
     {
-        var hostPids = context.Hosts.Select(h => h.Pid).ToHashSet();
-        var launcherPids = context.Hosts.Select(h => h.Launcher.Pid).OfType<int>().ToHashSet();
+        var owners = context.Hosts.Select(h => h.Pid).Concat(context.Hosts.Select(h => h.Launcher.Pid).OfType<int>()).ToHashSet();
+        var aboveHosts = context.Hosts.SelectMany(h => Ancestors(h.Pid, context.Processes)).ToHashSet();
         foreach (ProcessInfo? launcher in context.Processes.Values.Where(p => DotNetAppIdentifier.LauncherKind(p) is not null)) {
-            if (hostPids.Contains(launcher.Pid) || launcherPids.Contains(launcher.Pid)) {
-                continue;
-            }
-
-            if (context.Processes.Values.Any(p => p.ParentPid == launcher.Pid && hostPids.Contains(p.Pid))) {
+            if (aboveHosts.Contains(launcher.Pid) ||
+                owners.Contains(launcher.Pid) ||
+                Ancestors(launcher.Pid, context.Processes).Any(owners.Contains)) {
                 continue;
             }
 
@@ -108,6 +139,23 @@ internal sealed class OrphanLauncherCheck : ICheck
                 $"{command[..Math.Min(110, command.Length)]}");
         }
     }
+
+    /// <summary>The processes above one, nearest first; a parent that started after its child reused the pid and ends it.</summary>
+    private static IEnumerable<int> Ancestors(int pid, IReadOnlyDictionary<int, ProcessInfo> processes)
+    {
+        if (!processes.TryGetValue(pid, out ProcessInfo? current)) {
+            yield break;
+        }
+
+        for (int depth = 0; depth < 8; depth++) {
+            if (!processes.TryGetValue(current.ParentPid, out ProcessInfo? parent) || parent.Started > current.Started) {
+                yield break;
+            }
+
+            yield return parent.Pid;
+            current = parent;
+        }
+    }
 }
 
 /// <summary>A record of a started host whose supervisor is gone: 'tidy' removes it.</summary>
@@ -115,7 +163,7 @@ internal sealed class StaleStateCheck : ICheck
 {
     public IEnumerable<Finding> Run(DoctorContext context)
     {
-        int stale = context.States.Count(s => s.Exited || !context.Killer.IsRunning(s.SupervisorPid));
+        int stale = context.States.Count(s => !RunLiveness.Runs(s, context.Killer.IsRunning, context.Processes));
         if (stale > 0) {
             yield return new Finding(
                 Section.Hosts,

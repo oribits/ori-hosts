@@ -6,7 +6,10 @@ namespace OriHosts.Health;
 
 public interface IHealthProbe
 {
-    /// <summary>Sets Status, Health and (when a guessed address answered) Url on each host.</summary>
+    /// <summary>
+    /// Sets Status, Health and (when a guessed address answered) Url on each host; a pending host (no app yet) is left
+    /// as it is.
+    /// </summary>
     Task CheckAsync(IReadOnlyList<RunningHost> hosts, TimeSpan timeout, CancellationToken cancellation = default);
 }
 
@@ -57,6 +60,10 @@ public sealed class HttpHealthProbe : IHealthProbe, IDisposable
 
         var first = new List<(RunningHost Host, Uri Address)>();
         foreach (RunningHost host in hosts) {
+            if (host.Pending) {
+                continue;   // no app to ask: its status (building, build failed, waiting) came from its record
+            }
+
             if (host.Entry?.Settings?.ProcessHealth == true) {
                 host.Status = HostStatus.Running;   // nothing to request: it is healthy while it runs
             }

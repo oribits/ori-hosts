@@ -14,6 +14,23 @@ orihosts logs api -f     follow a host's output
 orihosts dashboard       the same in a browser
 ```
 
+![The dashboard's Hosts page: three running hosts with health, one of them protected, and the repository's up and down buttons](images/dashboard-hosts.png)
+
+The [dashboard](guide/dashboard.md), showing the sample apps that come with the source.
+
+## Command line or dashboard
+
+Use either one, or both at once. They read the same machine and the same config, and they do the same things:
+start a project, stop or restart a host, bring a repository up or down, read a host's output.
+
+- **The command line** is for the terminal you are already in, and for scripts, which can ask for `--json`.
+- **The dashboard** is for watching. `orihosts dashboard` opens a page that shows health, uptime and memory as
+  they change and a host's output as it is written, with the catalog, the listening ports, the doctor's report
+  and the config files one click away. It runs only while its command runs, and answers only you, on this
+  machine.
+
+![The Hosts page in the dark theme](images/dashboard-hosts-dark.png)
+
 ## What it does
 
 - Lists the .NET apps that run from your repositories, with their address, health, uptime, memory and what
@@ -23,7 +40,7 @@ orihosts dashboard       the same in a browser
 - Stops a host it started by sending Ctrl+C and giving it time to finish. Anything else it ends at once, together
   with the `dotnet run` or `dotnet watch` above it.
 - Starts and stops a repository's hosts in dependency order (`up` and `down`).
-- Shows a local web dashboard with the same information and actions.
+- Does all of this from a local web [dashboard](guide/dashboard.md) too, with pages that update by themselves.
 - Runs `dotnet ef` for a host with the project and context filled in, and refuses a database update unless the
   database is the one the repository names.
 - Points out what looks wrong (`doctor`) and cleans up after builds (`tidy`, `clean`).
@@ -44,7 +61,8 @@ orihosts dashboard       the same in a browser
 - [Commands](guide/commands.md): every command, alias, option and exit code.
 - [Repository config](guide/repository-config.md): the `orihosts.json` file in a repository.
 - [User config](guide/user-config.md): the settings for your machine, and where the files are.
-- [Dashboard](guide/dashboard.md): the pages and how the dashboard keeps to you alone.
+- [Dashboard](guide/dashboard.md): the pages with screenshots, what each button does, and how the dashboard keeps
+  to you alone.
 - [Protected hosts](guide/protected-hosts.md): hosts that are not touched without `--force`, and guards.
 - [Entity Framework Core](guide/entity-framework.md): `orihosts ef` and its database guard.
 - [How it works](guide/how-it-works.md): discovery, supervisors, logs and masking of secrets.

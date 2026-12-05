@@ -16,6 +16,16 @@ public enum LogSource
     App,
 }
 
+public static class LogSources
+{
+    /// <summary>How a source is named to a person and in JSON: output, errors or app.</summary>
+    public static string Name(this LogSource source) => source switch {
+        LogSource.CapturedErrors => "errors",
+        LogSource.App => "app",
+        _ => "output",
+    };
+}
+
 public sealed record LogFile(string Path, LogSource Source, DateTime LastWrite);
 
 /// <summary>Finds the log files of a host: what the tool captured, and what the app writes itself.</summary>
@@ -29,13 +39,24 @@ public sealed class LogLocator
 
     public string CapturedErrorLog(string name) => Path.Combine(_logDirectory, RunStateStore.IdFor(name) + ".err.log");
 
-    /// <summary>The non-empty log files of a host, captured ones first.</summary>
-    public IReadOnlyList<LogFile> Find(string name, CatalogEntry? entry, RunningHost? host)
+    /// <summary>
+    /// The output and error logs captured for a run: those its record names, which stay with the run whatever the
+    /// host is called since; without a record, those that go by the name.
+    /// </summary>
+    public (string Log, string ErrorLog) Captured(string name, RunState? run) =>
+        run is null ? (CapturedLog(name), CapturedErrorLog(name)) : (run.Log, run.ErrorLog);
+
+    /// <summary>
+    /// The non-empty log files of a host, captured ones first. The captured ones are those of the host's run (its own,
+    /// or <paramref name="run"/>), else those that go by the name, so a worktree copy (shop@fix-cart) has its own,
+    /// apart from the main checkout's.
+    /// </summary>
+    public IReadOnlyList<LogFile> Find(string name, CatalogEntry? entry, RunningHost? host, RunState? run = null)
     {
         var files = new List<LogFile>();
-        string logName = entry?.Name ?? name;
-        Add(files, CapturedLog(logName), LogSource.Captured);
-        Add(files, CapturedErrorLog(logName), LogSource.CapturedErrors);
+        (string log, string errorLog) = Captured(name, run ?? host?.Run);
+        Add(files, log, LogSource.Captured);
+        Add(files, errorLog, LogSource.CapturedErrors);
 
         var folders = new List<string>();
         if (entry is not null) {
@@ -45,7 +66,9 @@ public sealed class LogLocator
         if (host?.Guard?.Path is { Length: > 0 } guarded) {
             folders.Add(Path.Combine(guarded, "App_Data", "logs"));
         }
-        else if (host is not null && host.Kind != HostKind.Dev && Path.GetDirectoryName(host.App) is { } appFolder) {
+        else if (host is not null &&
+            host.Kind is not (HostKind.Dev or HostKind.Worktree) &&
+            Path.GetDirectoryName(host.App) is { } appFolder) {
             folders.Add(Path.Combine(appFolder, "App_Data", "logs"));
         }
 

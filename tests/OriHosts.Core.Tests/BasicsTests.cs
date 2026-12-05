@@ -1,7 +1,9 @@
+using OriHosts.Discovery;
 using OriHosts.Io;
 using OriHosts.Naming;
 using OriHosts.Net;
 using OriHosts.Security;
+using OriHosts.Tools;
 
 namespace OriHosts.Core.Tests;
 
@@ -126,7 +128,7 @@ public class RedactorTests
 
     [Theory]
     [InlineData(@"dotnet run --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj --launch-profile https")]
-    [InlineData(@"""C:\Program Files\dotnet\dotnet.exe"" C:\Code\Acme\shop\bin\Debug\net10.0\Shop.Web.dll --urls http://localhost:5000")]
+    [InlineData(@"""C:\Program Files\dotnet\dotnet.exe"" C:\Code\Acme\shop\bin\Debug\net11.0\Shop.Web.dll --urls http://localhost:5000")]
     [InlineData("Server=.;Database=ShopDev;Trusted_Connection=True;")]
     [InlineData("""{ "name": "shop", "tokens": 5, "path": "C:\\Code" }""")]
     public void Ordinary_text_is_left_alone(string text) => Assert.Equal(text, Redactor.Redact(text).Value);
@@ -142,6 +144,126 @@ public class RedactorTests
     [InlineData("Shop__Greeting", false)]
     public void Secret_names_are_recognised(string name, bool expected) =>
         Assert.Equal(expected, Redactor.IsSecretName(name));
+}
+
+public class BuildDiagnosticsTests
+{
+    [Fact]
+    public void A_compiler_error_gives_its_file_line_column_code_and_project()
+    {
+        BuildDiagnostic error = Assert.Single(BuildDiagnostics.Parse(
+            [@"D:\x\Shop.Web\Program.cs(12,34): error CS1002: ; expected [D:\x\Shop.Web\Shop.Web.csproj]"]));
+
+        Assert.Equal(
+            new BuildDiagnostic(@"D:\x\Shop.Web\Program.cs", 12, 34, "error", "CS1002", "; expected", @"D:\x\Shop.Web\Shop.Web.csproj"),
+            error);
+        Assert.Equal(@"D:\x\Shop.Web\Program.cs(12,34): error CS1002: ; expected [D:\x\Shop.Web\Shop.Web.csproj]", error.ToString());
+    }
+
+    [Fact]
+    public void A_position_with_a_line_only_has_no_column()
+    {
+        BuildDiagnostic error = Assert.Single(BuildDiagnostics.Parse(
+            [@"  1>D:\x\Shop.Web\Pages\Index.cshtml(7): error RZ1006: The code block is missing a closing ""}"" character."]));
+
+        Assert.Equal(@"D:\x\Shop.Web\Pages\Index.cshtml", error.File);
+        Assert.Equal(7, error.Line);
+        Assert.Null(error.Column);
+        Assert.Equal("RZ1006", error.Code);
+        Assert.Null(error.Project);
+    }
+
+    [Fact]
+    public void A_tool_s_own_error_has_no_file()
+    {
+        BuildDiagnostic error = Assert.Single(BuildDiagnostics.Parse(["MSBUILD : error MSB1009: Project file does not exist."]));
+
+        Assert.Equal(new BuildDiagnostic(null, null, null, "error", "MSB1009", "Project file does not exist.", null), error);
+    }
+
+    [Fact]
+    public void A_diagnostic_repeated_in_the_summary_is_given_once_in_first_seen_order()
+    {
+        string[] lines = [
+            @"D:\x\Shop.Web\Program.cs(3,1): error CS0246: The type 'Acme' could not be found [D:\x\Shop.Web\Shop.Web.csproj]",
+            @"D:\x\Shop.Web\Cart.cs(9,5): error CS1002: ; expected [D:\x\Shop.Web\Shop.Web.csproj]",
+            "",
+            "Build FAILED.",
+            "",
+            @"    D:\x\Shop.Web\Program.cs(3,1): error CS0246: The type 'Acme' could not be found [D:\x\Shop.Web\Shop.Web.csproj]",
+            @"    D:\x\Shop.Web\Cart.cs(9,5): error CS1002: ; expected [D:\x\Shop.Web\Shop.Web.csproj]",
+            "    0 Warning(s)",
+            "    2 Error(s)",
+        ];
+
+        Assert.Equal(["CS0246", "CS1002"], BuildDiagnostics.Parse(lines).Select(d => d.Code));
+    }
+
+    [Fact]
+    public void Warnings_are_told_apart_from_errors()
+    {
+        string[] lines = [
+            @"D:\x\Shop.Web\Cart.cs(4,13): warning CS0168: The variable 'e' is declared but never used [D:\x\Shop.Web\Shop.Web.csproj]",
+            @"D:\x\Shop.Web\Cart.cs(9,5): error CS1002: ; expected [D:\x\Shop.Web\Shop.Web.csproj]",
+        ];
+
+        Assert.Equal(["warning", "error"], BuildDiagnostics.Parse(lines).Select(d => d.Severity));
+        Assert.Equal("CS1002", Assert.Single(BuildDiagnostics.Errors(lines)).Code);
+    }
+
+    [Theory]
+    [InlineData("Build succeeded.")]
+    [InlineData("    2 Error(s)")]
+    [InlineData("  Shop.Web -> D:\\x\\Shop.Web\\bin\\Debug\\net11.0\\Shop.Web.dll")]
+    [InlineData("info: Shop.Web[0] the error: nothing went wrong")]
+    [InlineData("The log said: error CS1002: but it is a sentence")]
+    [InlineData("")]
+    public void Lines_that_are_no_diagnostic_are_ignored(string line) => Assert.Empty(BuildDiagnostics.Parse([line]));
+
+    [Fact]
+    public void A_message_in_brackets_that_names_no_project_keeps_them()
+    {
+        BuildDiagnostic error =
+            Assert.Single(BuildDiagnostics.Parse([@"D:\x\Cart.cs(1,2): error CS0246: The type [Basket] was not found"]));
+
+        Assert.Equal(("The type [Basket] was not found", null), (error.Message, error.Project));
+    }
+
+    [Fact]
+    public void Long_lines_of_white_space_and_hostile_lines_are_read_in_a_moment()
+    {
+        // Each of these took from seconds to hours with the pattern before: 2,000 spaces alone took 12 seconds.
+        string[] lines = [
+            new string(' ', 50_000),
+            new string('\t', 50_000),
+            string.Concat(Enumerable.Repeat(" \t", 25_000)),
+            new string(' ', 50_000) + "x:",
+            new string(' ', 50_000) + "a: error X1: " + new string(' ', 50_000) + "y",
+            string.Concat(Enumerable.Repeat(": ", 500_000)),
+            new string('x', 1_000_000),
+            "a(1,2): error CS1: " + string.Concat(Enumerable.Repeat(" [x", 50_000)) + "]",
+        ];
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        foreach (string line in lines) {
+            BuildDiagnostics.Parse([line]);
+        }
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"it took {clock.Elapsed}");
+    }
+}
+
+public class WorktreeLocationTests
+{
+    [Theory]
+    [InlineData(@"C:\Code\shop\.claude\worktrees\fix-cart\src\Shop.Web")]
+    [InlineData(@"C:\Code\shop\.Claude\Worktrees\fix-cart\src\Shop.Web")]
+    [InlineData(@"C:\Code\shop\.CLAUDE\WORKTREES\fix-cart\src\Shop.Web")]
+    public void A_worktree_path_is_read_whatever_its_case(string path)
+    {
+        Assert.True(WorktreeLocation.TryParse(path, out string repo, out string tree, out string rest));
+        Assert.Equal((@"C:\Code\shop", "fix-cart", @"src\Shop.Web"), (repo, tree, rest));
+    }
 }
 
 /// <summary>A test that needs the local deny-list. Without the file it is reported as skipped, not as passed.</summary>

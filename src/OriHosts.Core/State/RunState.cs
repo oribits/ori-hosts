@@ -25,6 +25,60 @@ public sealed record RunState
     public string? Pipe { get; init; }
     public bool Exited { get; init; }
     public int? ExitCode { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch, what watch last said of the host (see <see cref="OriHosts.Launch.WatchPhase"/>): building, running,
+    /// build-failed or waiting. Null without watch, and in a record from a supervisor that did not keep it: a reader
+    /// takes that as building, never as failed.
+    /// </summary>
+    public string? Phase { get; init; }
+
+    /// <summary>When <see cref="Phase"/> last changed, or a rebuild began.</summary>
+    public DateTimeOffset? PhaseAt { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch: the phase is running because watch said nothing for a while during a change it applied to
+    /// the running app (<see cref="OriHosts.Launch.WatchPhaseTracker.QuietTime"/>), not because a line of its said so;
+    /// a sign of a message this tool does not know. Cleared by the next line that says what phase it is.
+    /// </summary>
+    public bool PhaseAssumed { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch, when the last rebuild began: the time of the log's last rebuild mark, and so the time of the
+    /// last change watch has taken in. Null before the first rebuild, and in a record from a supervisor that did not
+    /// keep it.
+    /// </summary>
+    public DateTimeOffset? RebuildAt { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch: the last change did not build, and the app goes on running the code from before it. Cleared
+    /// by the next change that builds.
+    /// </summary>
+    public bool LastBuildFailed { get; init; }
+}
+
+/// <summary>Whether a record's run goes on, told apart from a record whose supervisor's pid another process has taken since.</summary>
+public static class RunLiveness
+{
+    // A supervisor writes the record's start time just after its process started.
+    private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// True when the run has not ended and its supervisor's pid runs (<paramref name="isRunning"/>), as a process that
+    /// started before the record did: a process that started after it took the pid of a supervisor that is gone. With
+    /// no start time for the process, or none in the record, the pid alone decides.
+    /// </summary>
+    public static bool Runs(RunState state, Func<int, bool> isRunning, IReadOnlyDictionary<int, Platform.ProcessInfo> processes)
+    {
+        if (state.Exited || !isRunning(state.SupervisorPid)) {
+            return false;
+        }
+
+        return state.Started == default ||
+            !processes.TryGetValue(state.SupervisorPid, out Platform.ProcessInfo? supervisor) ||
+            supervisor.Started is not { } started ||
+            started.ToUniversalTime() <= state.Started.UtcDateTime + Tolerance;
+    }
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
@@ -102,6 +156,10 @@ public sealed partial class RunStateStore
             return null;
         }
         catch (IOException) {
+            return null;
+        }
+        catch (UnauthorizedAccessException) {
+            // Another process holds it in a way that denies reading, or its permissions do: no record, as for a locked one.
             return null;
         }
     }
