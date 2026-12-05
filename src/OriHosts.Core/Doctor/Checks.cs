@@ -111,19 +111,21 @@ internal sealed class WatchBuildCheck : ICheck
     }
 }
 
-/// <summary>A dotnet run or watch with no running app under it: building, or left behind.</summary>
+/// <summary>
+/// A dotnet run or watch with no running app under it: building, or left behind. dotnet watch starts a chain (dotnet
+/// watch, its dotnet-watch.dll, a dotnet run, then the app), so a launcher anywhere above a host, or below the launcher
+/// or pending host a host is known by, belongs to that host.
+/// </summary>
 internal sealed class OrphanLauncherCheck : ICheck
 {
     public IEnumerable<Finding> Run(DoctorContext context)
     {
-        var hostPids = context.Hosts.Select(h => h.Pid).ToHashSet();
-        var launcherPids = context.Hosts.Select(h => h.Launcher.Pid).OfType<int>().ToHashSet();
+        var owners = context.Hosts.Select(h => h.Pid).Concat(context.Hosts.Select(h => h.Launcher.Pid).OfType<int>()).ToHashSet();
+        var aboveHosts = context.Hosts.SelectMany(h => Ancestors(h.Pid, context.Processes)).ToHashSet();
         foreach (ProcessInfo? launcher in context.Processes.Values.Where(p => DotNetAppIdentifier.LauncherKind(p) is not null)) {
-            if (hostPids.Contains(launcher.Pid) || launcherPids.Contains(launcher.Pid)) {
-                continue;
-            }
-
-            if (context.Processes.Values.Any(p => p.ParentPid == launcher.Pid && hostPids.Contains(p.Pid))) {
+            if (aboveHosts.Contains(launcher.Pid) ||
+                owners.Contains(launcher.Pid) ||
+                Ancestors(launcher.Pid, context.Processes).Any(owners.Contains)) {
                 continue;
             }
 
@@ -134,6 +136,23 @@ internal sealed class OrphanLauncherCheck : ICheck
                 Severity.Warning,
                 $"pid {launcher.Pid} ({age}): a 'dotnet run/watch' with no running app — building, or left behind. " +
                 $"{command[..Math.Min(110, command.Length)]}");
+        }
+    }
+
+    /// <summary>The processes above one, nearest first; a parent that started after its child reused the pid and ends it.</summary>
+    private static IEnumerable<int> Ancestors(int pid, IReadOnlyDictionary<int, ProcessInfo> processes)
+    {
+        if (!processes.TryGetValue(pid, out ProcessInfo? current)) {
+            yield break;
+        }
+
+        for (int depth = 0; depth < 8; depth++) {
+            if (!processes.TryGetValue(current.ParentPid, out ProcessInfo? parent) || parent.Started > current.Started) {
+                yield break;
+            }
+
+            yield return parent.Pid;
+            current = parent;
         }
     }
 }

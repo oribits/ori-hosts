@@ -103,6 +103,84 @@ public class DiscoveryTests
         Assert.EndsWith("Shop.Web.dll", host.App);
     }
 
+    /// <summary>The SDK's own dotnet, as dotnet watch names it on the command lines it starts.</summary>
+    private const string SdkDotnet = @"C:\Program Files\dotnet\dotnet.exe";
+
+    private const string WatchArguments =
+        @"--non-interactive run --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj --launch-profile https";
+
+    private const string WatchTools = @"C:\Program Files\dotnet\sdk\11.0.100\DotnetTools\dotnet-watch\11.0.100\tools\net11.0\any";
+
+    /// <summary>
+    /// The dotnet run that dotnet watch starts for the app: it hands the hot reload agent to the app with -e, so a dll
+    /// stands on its command line that it does not run.
+    /// </summary>
+    private const string WatchedRun =
+        $"""
+        "{SdkDotnet}" run --no-build -e DOTNET_WATCH=1 -e DOTNET_WATCH_ITERATION=1 -e DOTNET_MODIFIABLE_ASSEMBLIES=debug -e "DOTNET_STARTUP_HOOKS={WatchTools}\hotreload\net6.0\Microsoft.AspNetCore.Watch.BrowserRefresh.dll;{WatchTools}\hotreload\net10.0\Microsoft.Extensions.DotNetDeltaApplier.dll" -e DOTNET_WATCH_HOTRELOAD_NAMEDPIPE_NAME=0123456789abcdef -e ASPNETCORE_AUTO_RELOAD_PROVIDER_ADDRESS=http://127.0.0.1:49999/ -e ASPNETCORE_HOSTINGSTARTUPASSEMBLIES=Microsoft.AspNetCore.Watch.BrowserRefresh --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj --launch-profile https
+        """;
+
+    [Fact]
+    public void The_dotnet_run_under_dotnet_watch_with_the_hot_reload_agent_is_a_launcher_not_a_host()
+    {
+        Shop();
+
+        // The text of the -e value, read as a path, lands in the folder the command runs in: make that a root too.
+        _config.Roots.Add(Environment.CurrentDirectory);
+        Process(120, SdkDotnet, $@"""{SdkDotnet}"" watch {WatchArguments}");
+        Process(121, SdkDotnet, $@"""{SdkDotnet}"" ""{WatchTools}\dotnet-watch.dll"" {WatchArguments}", parent: 120);
+        Process(122, SdkDotnet, WatchedRun, parent: 121, startedAfterMinutes: 1);
+        Process(123, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", parent: 122, startedAfterMinutes: 1, ports: [7462]);
+
+        RunningHost host = Assert.Single(Discover());
+
+        Assert.Equal(("shop", 123), (host.Name, host.Pid));
+        Assert.Equal(new Launcher(120, Launcher.DotnetWatch), host.Launcher);
+        Assert.Null(new DotNetAppIdentifier().AppPath(_processes[122]));
+        Assert.Equal(Launcher.DotnetWatch, DotNetAppIdentifier.LauncherKind(_processes[120]));
+        Assert.Equal(Launcher.DotnetWatch, DotNetAppIdentifier.LauncherKind(_processes[121]));
+        Assert.Equal(Launcher.DotnetRun, DotNetAppIdentifier.LauncherKind(_processes[122]));
+        Assert.Null(DotNetAppIdentifier.LauncherKind(_processes[123]));
+    }
+
+    [Fact]
+    public void A_started_host_whose_watch_has_only_its_dotnet_run_so_far_is_still_pending()
+    {
+        Shop();
+        StartedShop(WatchPhase.Building);
+        Process(202, SdkDotnet, $@"""{SdkDotnet}"" ""{WatchTools}\dotnet-watch.dll"" {WatchArguments}", parent: 201);
+        Process(203, SdkDotnet, WatchedRun, parent: 202, startedAfterMinutes: 1);
+
+        RunningHost host = Assert.Single(Discover());
+
+        Assert.Equal((201, HostStatus.Building), (host.Pid, host.Status));
+        Assert.True(host.Pending);
+    }
+
+    [Fact]
+    public void A_dll_is_the_app_by_its_place_on_the_command_line_not_by_the_words_after_it()
+    {
+        Shop();
+        Process(130, Dotnet, @"dotnet C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.dll run --watch", ports: [7461]);
+        Process(
+            131,
+            SdkDotnet,
+            $@"""{SdkDotnet}"" exec --runtimeconfig C:\Code\Acme\shop\out\Shop.Web.runtimeconfig.json --depsfile C:\Code\Acme\shop\out\Shop.Web.deps.json ""C:\Code\Acme\shop\out\Shop.Web.dll"" --urls http://localhost:7462",
+            ports: [7462]);
+        Process(132, SdkDotnet, @"C:\Program Files\dotnet\dotnet.exe --roll-forward Major C:\Code\Acme\tools\Importer.dll");
+
+        IReadOnlyList<RunningHost> hosts = Discover();
+
+        Assert.Equal(
+            [
+                @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.dll",
+                @"C:\Code\Acme\shop\out\Shop.Web.dll",
+                @"C:\Code\Acme\tools\Importer.dll",
+            ],
+            hosts.OrderBy(h => h.Pid).Select(h => h.App));
+        Assert.Null(DotNetAppIdentifier.LauncherKind(_processes[130]));
+    }
+
     [Fact]
     public void A_worktree_copy_is_named_after_its_project_and_tree()
     {

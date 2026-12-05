@@ -215,6 +215,42 @@ public class DoctorTests
     }
 
     [Fact]
+    public void Every_launcher_of_a_dotnet_watch_chain_belongs_to_its_host_running_or_pending()
+    {
+        const string sdkDotnet = @"C:\Program Files\dotnet\dotnet.exe";
+        const string watchDll =
+            @"""C:\Program Files\dotnet\sdk\11.0.100\DotnetTools\dotnet-watch\11.0.100\tools\net11.0\any\dotnet-watch.dll""";
+        var processes = new FakeProcessInspector();
+
+        // shop runs: dotnet watch, its dotnet-watch.dll, the dotnet run it starts, then the app.
+        processes.Add(30, sdkDotnet, "dotnet watch --non-interactive run");
+        processes.Add(31, sdkDotnet, $"dotnet {watchDll} --non-interactive run", parent: 30);
+        processes.Add(32, sdkDotnet, "dotnet run --no-build -e DOTNET_WATCH=1", parent: 31);
+        processes.Add(33, @"C:\Code\shop\bin\Debug\net10.0\Shop.exe", parent: 32);
+
+        // billing builds: its host is the dotnet watch, and the dotnet-watch.dll under it has no app yet.
+        processes.Add(40, sdkDotnet, "dotnet watch --non-interactive run");
+        processes.Add(41, sdkDotnet, $"dotnet {watchDll} --non-interactive run", parent: 40);
+        var shop = new RunningHost {
+            Name = "shop",
+            Pid = 33,
+            Kind = HostKind.Dev,
+            App = "x",
+            Launcher = new Launcher(30, Launcher.DotnetWatch),
+        };
+        var billing = new RunningHost {
+            Name = "billing",
+            Pid = 40,
+            Kind = HostKind.Dev,
+            App = "x",
+            Launcher = new Launcher(null, Launcher.DotnetWatch),
+            Pending = true,
+        };
+
+        Assert.Empty(Run<OrphanLauncherCheck>(Context(hosts: [shop, billing], processes: processes)));
+    }
+
+    [Fact]
     public void Exposed_worktree_long_running_and_unhealthy_hosts_are_warned_about()
     {
         var exposed = new RunningHost {
