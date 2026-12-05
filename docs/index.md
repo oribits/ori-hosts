@@ -44,6 +44,8 @@ start a project, stop or restart a host, bring a repository up or down, read a h
 - Runs `dotnet ef` for a host with the project and context filled in, and refuses a database update unless the
   database is the one the repository names.
 - Points out what looks wrong (`doctor`) and cleans up after builds (`tidy`, `clean`).
+- Lets a [coding agent](guide/coding-agents.md) such as Claude Code run your hosts the way you do: results as
+  JSON, a wait that knows when a saved change runs, logs by time, and a guide the agent reads from the tool.
 
 ## What it does not do
 
@@ -63,6 +65,8 @@ start a project, stop or restart a host, bring a repository up or down, read a h
 - [User config](guide/user-config.md): the settings for your machine, and where the files are.
 - [Dashboard](guide/dashboard.md): the pages with screenshots, what each button does, and how the dashboard keeps
   to you alone.
+- [Coding agents](guide/coding-agents.md): set up a repository for an agent, what the agent runs and reads,
+  worktrees, and what stays your job.
 - [Protected hosts](guide/protected-hosts.md): hosts that are not touched without `--force`, and guards.
 - [Entity Framework Core](guide/entity-framework.md): `orihosts ef` and its database guard.
 - [How it works](guide/how-it-works.md): discovery, supervisors, logs and masking of secrets.

@@ -124,6 +124,18 @@ orihosts down            stop them, dependants first
 
 The file is described in [Repository config](repository-config.md).
 
+## With a coding agent
+
+When a coding agent such as Claude Code works in the repository, run this once:
+
+```text
+orihosts init --agent
+```
+
+It adds a short section to `CLAUDE.md` and `AGENTS.md` that tells the agent to run the repository's apps with
+`orihosts` and to read `orihosts agent`, the guide that comes with the tool. See
+[Coding agents](coding-agents.md).
+
 ## Shell completion
 
 `orihosts completion <shell>` prints a script that completes commands, options and host names. Add it to your
