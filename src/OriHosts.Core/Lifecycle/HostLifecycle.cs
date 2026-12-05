@@ -193,9 +193,22 @@ public sealed class HostLifecycle
 
         // One run per host: the record and the logs go by the host's name, so a second run (another profile, or
         // a start typed again while the first still builds) would take them from the first. Two names can make the
-        // same file name too (shop/web and shop@web), and the second would take the first's.
-        if (_workspace.States.Get(plan.Id) is { Exited: false } current && _workspace.Killer.IsRunning(current.SupervisorPid)) {
-            if (!string.Equals(current.Name, entry.Name, StringComparison.OrdinalIgnoreCase)) {
+        // same file name too (shop/web and shop@web), and the second would take the first's. A run of the same
+        // project under another name (started by path before the catalog named it) is that host too.
+        bool Live(RunState s) => !s.Exited && _workspace.Killer.IsRunning(s.SupervisorPid);
+        RunState? current = _workspace.States.Get(plan.Id) is { } named && Live(named) ?
+            named :
+            _workspace.States.All().FirstOrDefault(s =>
+                Live(s) && s.Project is { } project && PathUtil.SamePath(project, entry.ProjectFile));
+        if (current is not null) {
+            bool sameName = string.Equals(current.Name, entry.Name, StringComparison.OrdinalIgnoreCase);
+            if (!sameName && current.Project is { } project && PathUtil.SamePath(project, entry.ProjectFile)) {
+                throw new HostRefusedException(
+                    $"{entry.Name} is already started by orihosts as {current.Name}, and is still building or running. " +
+                    $"'orihosts stop {current.Name}' first, or 'orihosts restart {current.Name}'.");
+            }
+
+            if (!sameName) {
                 throw new HostRefusedException(
                     $"{entry.Name} would share its record and logs ({plan.Id}) with {current.Name}, which orihosts started " +
                     $"and which still runs. 'orihosts stop {current.Name}' first, or start this one by another name.");
@@ -350,6 +363,13 @@ public sealed class HostLifecycle
             WorktreeLocation.MapToMain(a.ProjectFile) ?? a.ProjectFile,
             WorktreeLocation.MapToMain(b.ProjectFile) ?? b.ProjectFile);
     }
+
+    /// <summary>
+    /// The project to start a host again from: the one it runs from (a worktree copy's own), under the name its run was
+    /// started under when this tool started it, so that a restart keeps its name, record and logs.
+    /// </summary>
+    public static CatalogEntry? RestartEntry(RunningHost host) =>
+        host is { Entry: { } entry, Run: { } run } ? entry with { Name = run.Name } : host.Entry;
 
     /// <summary>Starts the plan under a supervisor of its own and returns at once.</summary>
     public Launched Launch(StartPreparation preparation)

@@ -58,6 +58,9 @@ Commands that take a `<name>` accept the name of a catalog project, a protected 
   It has its own record and log. Inside a worktree, its copies are in the catalog too, so
   `orihosts start shop@fix-cart` works there; elsewhere, start it by its path. Inside a worktree with its own
   `orihosts.json`, a short name means the copy: `orihosts up` there starts `shop/api@fix-cart`, not `shop/api`.
+- A host that `orihosts` started keeps the name it was started under, as its record and logs do, also when the
+  catalog names its project otherwise since (a root added or taken away): `Shop.Web`, started by its path, stays
+  `Shop.Web` when the catalog now says `shop/Shop.Web`. Both names find it, and `restart` keeps the name.
 - A name is matched without regard to case: first exactly, then as the start of a name, then anywhere in a name.
   A name that is exactly a known host's picks only that host and its worktree copies, so `shop` never reaches
   `shop-prod`. Where a command acts on one host (`stop` without `--all`, `down` with one name, `restart`, `logs`,
@@ -428,7 +431,7 @@ What it refuses:
 
 - When the same project already runs on the profile's ports, it says so and exits with `0`.
 - A host that `orihosts` started and that is still building or running is not started a second time, on another
-  profile either (exit code `3`): its record and logs go by its name. Stop or restart it instead.
+  profile or by another name either (exit code `3`): its record and logs go by its name. Stop or restart it instead.
 - A project inside a protected folder, or a protected host by name, needs `--force` (exit code `3`).
 - A port of the launch profile that something already listens on stops the start (exit code `3`).
 

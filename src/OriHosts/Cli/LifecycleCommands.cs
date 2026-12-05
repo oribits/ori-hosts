@@ -564,7 +564,7 @@ public static class LifecycleCommands
                 }
                 else {
                     // The project it runs from: a worktree copy's own, not the main checkout's.
-                    entry = host.Entry;
+                    entry = HostLifecycle.RestartEntry(host);
                     options = options with { LaunchProfile = host.Profile, Watch = host.Launcher.Kind == Launcher.DotnetWatch };
                 }
 

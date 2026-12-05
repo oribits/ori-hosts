@@ -180,9 +180,7 @@ public static class WaitCommands
         CancellationToken cancellation)
     {
         HostWorkspace workspace = context.Workspace;
-        RunState? record = host.SupervisorPid is { } supervisor ?
-            workspace.States.All().FirstOrDefault(s => s.SupervisorPid == supervisor) :
-            null;
+        RunState? record = host.Run;
         CatalogEntry? entry = host.Entry;
         string? profileName = host.Profile ?? record?.Profile;
         LaunchProfile? profile = profileName is null ?
@@ -196,8 +194,8 @@ public static class WaitCommands
             Since: null,
             host.SupervisorPid,
             expectsPort);
-        string captured = new LogLocator(workspace.Paths.LogDir).CapturedLog(host.Name);
-        string? log = record?.Log ?? (File.Exists(captured) ? captured : null);
+        string captured = new LogLocator(workspace.Paths.LogDir).Captured(host.Name, record).Log;
+        string? log = record is not null || File.Exists(captured) ? captured : null;
 
         IAnsiConsole console = context.Progress;
         console.MarkupInterpolated($"Waiting for {host.Name} (pid {host.Pid})");

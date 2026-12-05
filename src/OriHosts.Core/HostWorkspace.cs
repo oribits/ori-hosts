@@ -177,6 +177,15 @@ public sealed class HostWorkspace : IDisposable
         return exact.Count > 0 ? exact : found;
     }
 
+    /// <summary>
+    /// The record of the run started under this very name, while it is kept: running, or ended and not yet cleared by
+    /// the next start, stop or tidy. Null for any other name.
+    /// </summary>
+    public RunState? RecordNamed(string name) =>
+        States.Get(RunStateStore.IdFor(name)) is { } state && string.Equals(state.Name, name, StringComparison.OrdinalIgnoreCase) ?
+            state :
+            null;
+
     public IReadOnlyList<CatalogEntry> FindEntries(string name) =>
         ByShortName(name) is { } here ? [here] : NameMatcher.Select(Entries, name, e => e.Name);
 

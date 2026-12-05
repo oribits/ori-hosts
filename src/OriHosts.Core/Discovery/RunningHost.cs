@@ -1,6 +1,7 @@
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Security;
+using OriHosts.State;
 
 namespace OriHosts.Discovery;
 
@@ -87,6 +88,12 @@ public sealed class RunningHost
 
     /// <summary>The supervisor that owns the host, when this tool started it and the supervisor still runs.</summary>
     public int? SupervisorPid { get; init; }
+
+    /// <summary>
+    /// The record of the run, when this tool started the host and its supervisor still runs: the name it was started
+    /// under and its logs, whatever the catalog calls the project now.
+    /// </summary>
+    public RunState? Run { get; init; }
 
     /// <summary>
     /// Under dotnet watch, the phase its record keeps (see <see cref="OriHosts.Launch.WatchPhase"/>); null without watch.

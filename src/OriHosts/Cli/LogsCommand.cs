@@ -132,8 +132,12 @@ internal static class LogsCommand
         RunningHost? running = workspace.SelectOneRunning(hosts, request.Name).FirstOrDefault();
         CatalogEntry? entry = running?.Entry ?? workspace.FindEntries(request.Name).FirstOrDefault();
         string hostName = running?.Name ?? entry?.Name ?? request.Name;
+
+        // A run orihosts started knows its logs, whatever the host is called now. With none running, a run started
+        // under this very name that has ended still has its record.
+        RunState? run = running is null ? workspace.RecordNamed(request.Name) : running.Run;
         var locator = new LogLocator(workspace.Paths.LogDir);
-        IReadOnlyList<LogFile> files = locator.Find(hostName, entry, running);
+        IReadOnlyList<LogFile> files = locator.Find(hostName, entry, running, run);
         LogFile file = (request.Errors ? files.FirstOrDefault(f => f.Source == LogSource.CapturedErrors) :
             request.App ? files.FirstOrDefault(f => f.Source == LogSource.App) :
             files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault()) ??
@@ -149,7 +153,8 @@ internal static class LogsCommand
         bool honoured = false;
         if (since is { } from) {
             int max = request.TailGiven ? request.Tail : SinceCap;
-            back = ReadSince(context, file, locator.CapturedLog(hostName), from, max, request.Tail, out truncated, out honoured, out end);
+            string captured = locator.Captured(hostName, run).Log;
+            back = ReadSince(context, file, captured, from, max, request.Tail, out truncated, out honoured, out end);
         }
         else {
             back = [.. LogLine.ParseAll(LogTailer.Tail(file.Path, request.Tail, out end))];
@@ -218,8 +223,9 @@ internal static class LogsCommand
         // A host orihosts started: when its supervisor ends before the line shows, the line will not come.
         bool ended = false;
         Task watching = Task.CompletedTask;
-        if (pattern is not null && file.Source != LogSource.App && LiveSupervisor(workspace, hostName) is not null) {
-            watching = WatchSupervisorAsync(workspace, hostName, () => ended = true, stop);
+        string id = run?.Id ?? RunStateStore.IdFor(hostName);
+        if (pattern is not null && file.Source != LogSource.App && LiveSupervisor(workspace, id) is not null) {
+            watching = WatchSupervisorAsync(workspace, id, () => ended = true, stop);
         }
 
         DateTimeOffset? lastTime = back.Count > 0 ? back[^1].Time : null;
@@ -316,18 +322,18 @@ internal static class LogsCommand
             LogTailer.SinceMarker(file.Path, marker, max, out truncated, out end)!;
     }
 
-    /// <summary>The pid of the live supervisor of the host orihosts started under this name; null when there is none.</summary>
-    private static int? LiveSupervisor(HostWorkspace workspace, string name) =>
-        workspace.States.Get(RunStateStore.IdFor(name)) is { Exited: false } state && workspace.Killer.IsRunning(state.SupervisorPid) ?
+    /// <summary>The pid of the live supervisor of the run with this record id; null when there is none.</summary>
+    private static int? LiveSupervisor(HostWorkspace workspace, string id) =>
+        workspace.States.Get(id) is { Exited: false } state && workspace.Killer.IsRunning(state.SupervisorPid) ?
             state.SupervisorPid :
             null;
 
     /// <summary>Ends the follow when the host's supervisor ends, after a moment for its last lines to be read.</summary>
-    private static async Task WatchSupervisorAsync(HostWorkspace workspace, string name, Action ended, CancellationTokenSource stop)
+    private static async Task WatchSupervisorAsync(HostWorkspace workspace, string id, Action ended, CancellationTokenSource stop)
     {
         while (!stop.IsCancellationRequested) {
             await Task.Delay(500, stop.Token).ConfigureAwait(false);
-            if (LiveSupervisor(workspace, name) is null) {
+            if (LiveSupervisor(workspace, id) is null) {
                 ended();
                 await Task.Delay(1000, stop.Token).ConfigureAwait(false);
                 await stop.CancelAsync().ConfigureAwait(false);

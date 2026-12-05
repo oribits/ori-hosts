@@ -10,6 +10,7 @@ using OriHosts.Logs;
 using OriHosts.Net;
 using OriHosts.Platform;
 using OriHosts.Ports;
+using OriHosts.State;
 using Spectre.Console;
 
 namespace OriHosts.Cli;
@@ -292,13 +293,14 @@ public static partial class ReadCommands
                 return ExitCodes.Ok;
             }
 
-            WriteInfo(context, entry, running);
+            // A run that has ended, started under this very name, still has its record and its logs.
+            WriteInfo(context, entry, running, running.Count == 0 ? workspace.RecordNamed(wanted) : null);
             return ExitCodes.Ok;
         }));
         return command;
     }
 
-    private static void WriteInfo(CliContext context, CatalogEntry? entry, IReadOnlyList<RunningHost> running)
+    private static void WriteInfo(CliContext context, CatalogEntry? entry, IReadOnlyList<RunningHost> running, RunState? ended)
     {
         IAnsiConsole console = context.Console;
         HostWorkspace workspace = context.Workspace;
@@ -385,7 +387,7 @@ public static partial class ReadCommands
             }
         }
 
-        IReadOnlyList<LogFile> logs = new LogLocator(workspace.Paths.LogDir).Find(title, entry, running.FirstOrDefault());
+        IReadOnlyList<LogFile> logs = new LogLocator(workspace.Paths.LogDir).Find(title, entry, running.FirstOrDefault(), ended);
         if (logs.Count > 0) {
             console.WriteLine();
             foreach (LogFile log in logs) {

@@ -266,6 +266,31 @@ public class DiscoveryTests
     }
 
     [Fact]
+    public void A_host_started_by_path_keeps_the_name_of_its_record_when_the_catalog_names_it_otherwise_since()
+    {
+        // Started by path as Shop.Web; a root added since makes the catalog call the project shop.
+        Shop();
+        Process(200, @"C:\Tools\orihosts\orihosts.exe");
+        Process(201, Dotnet, @"dotnet run --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj", parent: 200);
+        Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 201, ports: [7461]);
+        _started.Add(new RunState {
+            Id = "Shop.Web",
+            Name = "Shop.Web",
+            Project = @"C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj",
+            WorkingDirectory = @"C:\Code\Acme\shop\src\Shop.Web",
+            Log = @"C:\Home\logs\Shop.Web.log",
+            ErrorLog = @"C:\Home\logs\Shop.Web.err.log",
+            SupervisorPid = 200,
+            ChildPid = 201,
+        });
+
+        RunningHost host = Assert.Single(Discover());
+
+        Assert.Equal(("Shop.Web", HostKind.Dev, 200), (host.Name, host.Kind, host.SupervisorPid));
+        Assert.Equal("shop", host.Entry!.Name);       // the catalog's name, which finds it too
+    }
+
+    [Fact]
     public void An_instance_is_named_by_its_port_and_protection_wins_over_everything()
     {
         Shop();

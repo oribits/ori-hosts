@@ -21,6 +21,7 @@ using OriHosts.Logs;
 using OriHosts.Platform;
 using OriHosts.Ports;
 using OriHosts.Security;
+using OriHosts.State;
 using OriHosts.Tools;
 
 namespace OriHosts.Dashboard;
@@ -200,7 +201,7 @@ public sealed class DashboardServer : IAsyncDisposable
                     if (host.Protected) {
                         prepare = () => lifecycle.Prepare(host.Name, options);
                     }
-                    else if (host.Kind is HostKind.Dev or HostKind.Worktree && host.Entry is { } entry) {
+                    else if (host.Kind is HostKind.Dev or HostKind.Worktree && HostLifecycle.RestartEntry(host) is { } entry) {
                         options = options with { LaunchProfile = host.Profile, Watch = host.Launcher.Kind == Launcher.DotnetWatch };
                         prepare = () => lifecycle.Prepare(entry, options);
                     }
@@ -633,7 +634,8 @@ public sealed class DashboardServer : IAsyncDisposable
         IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(all: true, health: false, cancellation: context.RequestAborted);
         RunningHost? running = workspace.SelectOneRunning(hosts, name).FirstOrDefault();
         CatalogEntry? entry = running?.Entry ?? workspace.FindEntries(name).FirstOrDefault();
-        return new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? entry?.Name ?? name, entry, running);
+        RunState? run = running is null ? workspace.RecordNamed(name) : running.Run;
+        return new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? entry?.Name ?? name, entry, running, run);
     }
 
     /// <summary>The log asked for: errors, the app's own, or else the captured output (or whatever there is).</summary>

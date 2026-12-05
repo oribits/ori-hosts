@@ -184,6 +184,7 @@ public sealed partial class HostDiscovery
             CpuTime = child.CpuTime,
             Pending = true,
             SupervisorPid = state.SupervisorPid,
+            Run = state,
             WatchPhase = phase,
             Status = phase switch {
                 WatchPhase.BuildFailed => HostStatus.BuildFailed,
@@ -255,6 +256,13 @@ public sealed partial class HostDiscovery
             }
         }
 
+        // A host this tool started keeps the name it was started under, as its record and logs do, when the catalog
+        // names its project otherwise since (a root added or taken away). The entry keeps the catalog's name, which
+        // finds the host too.
+        if (run is not null && kind is HostKind.Dev or HostKind.Worktree) {
+            name = run.Name;
+        }
+
         LaunchProfile? profile = entry?.Profiles.FirstOrDefault(p =>
             p.Urls.Any(u => UrlPorts.PortOf(u) is { } port && portNumbers.Contains(port)));
         IReadOnlyList<string> urls = profile is null ?
@@ -295,6 +303,7 @@ public sealed partial class HostDiscovery
             Handles = process.Handles,
             CpuTime = process.CpuTime,
             SupervisorPid = run?.SupervisorPid,
+            Run = run,
             WatchPhase = run is null ? null : PhaseOf(run, process.Started),
             LastBuildFailed = run is { Watch: true, LastBuildFailed: true },
         };

@@ -403,6 +403,44 @@ public sealed class DashboardTests : IAsyncLifetime
         Assert.Equal("data: \"info: a new line\"", line);
     }
 
+    [Fact]
+    public async Task The_log_of_a_host_the_catalog_names_otherwise_since_it_started_is_its_run_s_by_either_name()
+    {
+        // shop's app (41), started by path as Shop.Web under its supervisor (90) and dotnet run (91), before the
+        // catalog named the project shop.
+        string project = _temp.PathTo("code", "shop", "Shop.Web.csproj");
+        _processes.Add(90, _temp.PathTo("tools", "orihosts.exe"));
+        _processes.Add(91, _temp.PathTo("sdk", "dotnet.exe"), $"dotnet run --project {project}", parent: 90);
+        _processes.Add(41, _temp.PathTo("code", "shop", "bin", "Debug", "net11.0", "Shop.Web.exe"), "Shop.Web.exe", parent: 91);
+        _killer.Running.UnionWith([90, 91]);
+        string id = RunStateStore.IdFor("Shop.Web");
+        string log = Path.Combine(_paths.LogDir, id + ".log");
+        new RunStateStore(_paths.StateDir).Save(new RunState {
+            Id = id,
+            Name = "Shop.Web",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Log = log,
+            ErrorLog = Path.Combine(_paths.LogDir, id + ".err.log"),
+            SupervisorPid = 90,
+            ChildPid = 91,
+        });
+        Directory.CreateDirectory(_paths.LogDir);
+        File.WriteAllLines(log, [LogLine.Stamp(DateTimeOffset.UtcNow) + "info: Shop.Web started"]);
+        string file = System.Text.Json.JsonSerializer.Serialize(log);
+
+        foreach (string name in new[] { "Shop.Web", "shop" }) {
+            (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, $"/api/logs?name={Uri.EscapeDataString(name)}"));
+            Assert.Equal(HttpStatusCode.OK, status);
+            Assert.Contains($"\"file\":{file}", body);
+            Assert.Contains("\"lines\":[\"info: Shop.Web started\"]", body);
+        }
+
+        // The project page lists it too.
+        (_, string page) = await SendAsync(Request(HttpMethod.Get, $"/api/projects?project={Uri.EscapeDataString(project)}"));
+        Assert.Contains($"\"path\":{file}", page);
+    }
+
     private sealed class NoSpawner : IDetachedSpawner
     {
         public int Spawn(string file, IReadOnlyList<string> arguments, string workingDirectory, bool userEnvironment) => 1;

@@ -614,8 +614,8 @@ public sealed class CliTests : IDisposable
             Id = RunStateStore.IdFor("shop"),
             Name = "shop",
             WorkingDirectory = _temp.PathTo("code"),
-            Log = "shop.log",
-            ErrorLog = "shop.err.log",
+            Log = Path.Combine(_paths.LogDir, "shop.log"),
+            ErrorLog = Path.Combine(_paths.LogDir, "shop.err.log"),
             SupervisorPid = 77,
         };
         states.Save(state);
@@ -841,6 +841,183 @@ public sealed class CliTests : IDisposable
 
         Assert.Empty(_killer.Killed);                                  // asked, not killed
         Assert.Contains("Stopped shop (pid 91)", _screen.ToString());
+    }
+
+    /// <summary>
+    /// Shop.Web started by path before the catalog knew it, so its run, record and log go by Shop.Web; since then a
+    /// second project in its repository has the catalog call it shop/Shop.Web. Its supervisor (90), the dotnet run under
+    /// it (91) and, with <paramref name="app"/>, its app (92) on its port. Returns the record.
+    /// </summary>
+    private RunState StartedByPathAndNamedOtherwiseSince(bool app = true)
+    {
+        _temp.WriteProject(Path.Combine("code", "shop", "Shop.Api"), "Shop.Api", "http://localhost:7821");
+        string project = _temp.PathTo("code", "shop", "Shop.Web.csproj");
+        _processes.Add(90, _temp.PathTo("tools", "orihosts.exe"));
+        _processes.Add(91, @"C:\dotnet\dotnet.exe", $"dotnet run --project {project}", parent: 90);
+        _killer.Running.UnionWith([90, 91]);
+        if (app) {
+            _processes.Add(92, _shopApp, "Shop.Web.exe", parent: 91);
+            _ports.Open.Add(new Listener(92, 7811, "127.0.0.1"));
+            _killer.Running.Add(92);
+        }
+
+        string id = RunStateStore.IdFor("Shop.Web");
+        var state = new RunState {
+            Id = id,
+            Name = "Shop.Web",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Profile = "profile1",
+            Log = Path.Combine(_paths.LogDir, id + ".log"),
+            ErrorLog = Path.Combine(_paths.LogDir, id + ".err.log"),
+            SupervisorPid = 90,
+            ChildPid = 91,
+            Pipe = Supervisor.PipeNameFor(id, 90) + "-" + Guid.NewGuid().ToString("N"),
+        };
+        new RunStateStore(_paths.StateDir).Save(state);
+        Directory.CreateDirectory(_paths.LogDir);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        File.WriteAllLines(state.Log, [Stamped(now, "orihosts: start Shop.Web"), Stamped(now, "info: Shop.Web started")]);
+        return state;
+    }
+
+    /// <summary>The supervisor's side of the pipe: it takes the stop request and ends with what it started.</summary>
+    private Task SupervisorTakesTheStop(RunState state, NamedPipeServerStream pipe) => Task.Run(async () => {
+        await pipe.WaitForConnectionAsync();
+        using var reader = new StreamReader(pipe, leaveOpen: true);
+        using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
+        string? request = await reader.ReadLineAsync();
+
+        // Gone before the reply, so nothing reads the process table meanwhile.
+        foreach (int pid in new[] { state.SupervisorPid, state.ChildPid, 92 }) {
+            _killer.Running.Remove(pid);
+            _processes.Processes.Remove(pid);
+            _ports.Open.RemoveAll(l => l.Pid == pid);
+        }
+
+        await writer.WriteLineAsync(request == Supervisor.StopRequest ? "stopping" : "unknown");
+    });
+
+    private static NamedPipeServerStream SupervisorPipe(RunState state) => new(
+        state.Pipe!,
+        PipeDirection.InOut,
+        1,
+        PipeTransmissionMode.Byte,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+    [Fact]
+    public async Task Logs_of_a_host_the_catalog_names_otherwise_since_it_started_are_its_run_s_by_either_name()
+    {
+        RunState state = StartedByPathAndNamedOtherwiseSince();
+
+        foreach (string name in new[] { "Shop.Web", "shop/Shop.Web" }) {
+            _output.GetStringBuilder().Clear();
+            Assert.Equal(ExitCodes.Ok, await RunAsync("logs", name));
+            Assert.Equal(["orihosts: start Shop.Web", "info: Shop.Web started"], OutputLines());
+
+            _output.GetStringBuilder().Clear();
+            Assert.Equal(ExitCodes.Ok, await RunAsync("logs", name, "--since", "start", "--json"));
+            JsonElement document = Document();
+            Assert.Equal(state.Log, document.GetProperty("path").GetString());
+            Assert.Equal(2, document.GetProperty("lines").GetArrayLength());
+
+            _screen.GetStringBuilder().Clear();
+            Assert.Equal(ExitCodes.Ok, await RunAsync("info", name));
+            Assert.Contains($"Log            {state.Log}", _screen.ToString());
+        }
+
+        // Listed by the name it was started under, which its record and logs keep.
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Ok, await RunAsync("list", "--json", "--no-health"));
+        using JsonDocument list = JsonDocument.Parse(_output.ToString());
+        Assert.Equal("Shop.Web", Assert.Single(list.RootElement.EnumerateArray()).GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Logs_by_the_name_a_run_was_started_under_are_its_own_after_it_ended()
+    {
+        RunState state = StartedByPathAndNamedOtherwiseSince();
+        _processes.Processes.Clear();
+        _killer.Running.Clear();
+        new RunStateStore(_paths.StateDir).Save(state with { Exited = true, ExitCode = 1 });
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "Shop.Web", "--json"));
+
+        Assert.Equal(state.Log, Document().GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task Stop_of_a_host_the_catalog_names_otherwise_since_it_started_goes_through_its_supervisor()
+    {
+        RunState state = StartedByPathAndNamedOtherwiseSince();
+        using NamedPipeServerStream pipe = SupervisorPipe(state);
+        Task supervisor = SupervisorTakesTheStop(state, pipe);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop/Shop.Web"));
+        await supervisor;
+
+        Assert.Empty(_killer.Killed);                                  // asked, not killed
+        Assert.Contains("Stopped Shop.Web (pid 92", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Restart_of_a_host_the_catalog_names_otherwise_since_it_started_keeps_its_name_and_logs()
+    {
+        RunState state = StartedByPathAndNamedOtherwiseSince();
+        using NamedPipeServerStream pipe = SupervisorPipe(state);
+        Task supervisor = SupervisorTakesTheStop(state, pipe);
+        _spawner.Pid = 95;
+        _spawner.OnSpawn = () => _killer.Running.Add(95);   // the new supervisor runs; no app comes
+
+        Assert.Equal(ExitCodes.StillStarting, await RunAsync("restart", "shop/Shop.Web", "--timeout", "0", "--json"));
+        await supervisor;
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal(("Shop.Web", "restart"), (result.GetProperty("name").GetString(), result.GetProperty("action").GetString()));
+        Assert.Equal(state.Log, result.GetProperty("log").GetString());
+        Assert.Empty(_killer.Killed);
+    }
+
+    [Fact]
+    public async Task A_start_by_the_catalog_s_name_is_refused_while_the_run_started_by_path_still_builds()
+    {
+        StartedByPathAndNamedOtherwiseSince(app: false);
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", "shop/Shop.Web", "--dry-run"));
+
+        Assert.Contains("shop/Shop.Web is already started by orihosts as Shop.Web", _screen.ToString());
+        Assert.DoesNotContain("Would start", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_host_started_by_the_catalog_s_name_keeps_it_and_its_logs_when_its_root_is_taken_away()
+    {
+        // Started as shop, the catalog's name then; the root is gone since, so the catalog no longer has the project.
+        string project = _temp.PathTo("code", "shop", "Shop.Web.csproj");
+        _processes.Add(90, _temp.PathTo("tools", "orihosts.exe"));
+        _processes.Add(91, @"C:\dotnet\dotnet.exe", $"dotnet run --project {project}", parent: 90);
+        _processes.Add(92, _shopApp, "Shop.Web.exe", parent: 91);
+        _killer.Running.UnionWith([90, 91, 92]);
+        string log = ShopLog(Stamped(DateTimeOffset.UtcNow, "orihosts: start shop"));
+        new RunStateStore(_paths.StateDir).Save(new RunState {
+            Id = RunStateStore.IdFor("shop"),
+            Name = "shop",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Log = log,
+            ErrorLog = Path.Combine(_paths.LogDir, "shop.err.log"),
+            SupervisorPid = 90,
+            ChildPid = 91,
+        });
+        UserConfigLoader.Save(new UserConfig(), _paths.UserConfigFile);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--json"));
+        Assert.Equal(log, Document().GetProperty("path").GetString());
+
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Ok, await RunAsync("list", "--json", "--no-health"));
+        using JsonDocument list = JsonDocument.Parse(_output.ToString());
+        Assert.Equal("shop", Assert.Single(list.RootElement.EnumerateArray()).GetProperty("name").GetString());
     }
 
     public void Dispose()
