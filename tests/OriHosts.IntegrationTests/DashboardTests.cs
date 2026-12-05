@@ -5,7 +5,9 @@ using OriHosts.Core.Tests;
 using OriHosts.Dashboard;
 using OriHosts.Launch;
 using OriHosts.Lifecycle;
+using OriHosts.Logs;
 using OriHosts.Platform;
+using OriHosts.State;
 
 namespace OriHosts.IntegrationTests;
 
@@ -335,6 +337,41 @@ public sealed class DashboardTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains("\"sources\":[", body);
+    }
+
+    [Fact]
+    public async Task The_log_endpoints_return_lines_without_their_times()
+    {
+        Directory.CreateDirectory(_paths.LogDir);
+        string stamp = LogLine.Stamp(DateTimeOffset.UtcNow);
+        File.WriteAllLines(
+            Path.Combine(_paths.LogDir, RunStateStore.IdFor("shop") + ".log"),
+            [stamp + "orihosts: start shop", stamp + "info: Shop.Web started"]);
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/logs?name=shop"));
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"lines\":[\"orihosts: start shop\",\"info: Shop.Web started\"]", body);
+        Assert.DoesNotContain(stamp.Trim(), body);
+
+        // The stream sends what is written after it began, without times as well.
+        using HttpRequestMessage request = Request(HttpMethod.Get, "/api/logs/stream?name=shop");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task<HttpResponseMessage> sending = _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+        while (!sending.IsCompleted) {
+            // The headers go out with the first line sent: write until one is.
+            File.AppendAllLines(Path.Combine(_paths.LogDir, RunStateStore.IdFor("shop") + ".log"), [stamp + "info: a new line"]);
+            await Task.WhenAny(sending, Task.Delay(300, limit.Token));
+        }
+
+        using HttpResponseMessage response = await sending;
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(limit.Token));
+        string? line;
+        do {
+            line = await reader.ReadLineAsync(limit.Token);
+        }
+        while (line is not null && !line.StartsWith("data:", StringComparison.Ordinal));
+
+        Assert.Equal("data: \"info: a new line\"", line);
     }
 
     private sealed class NoSpawner : IDetachedSpawner

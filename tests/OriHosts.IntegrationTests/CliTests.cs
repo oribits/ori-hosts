@@ -4,6 +4,7 @@ using OriHosts.Config;
 using OriHosts.Core.Tests;
 using OriHosts.Health;
 using OriHosts.Launch;
+using OriHosts.Logs;
 using OriHosts.Platform;
 using OriHosts.State;
 using Spectre.Console;
@@ -520,6 +521,166 @@ public sealed class CliTests : IDisposable
         Assert.Equal("shop", port.GetProperty("holderName").GetString());
         Assert.Equal("dev", port.GetProperty("holderKind").GetString());
         Assert.Contains("'orihosts newport'", result.GetProperty("hint").GetString());
+    }
+
+    /// <summary>The captured log of shop, written the way the supervisor writes it: each line with its time.</summary>
+    private string ShopLog(params string[] lines)
+    {
+        string log = Path.Combine(_paths.LogDir, RunStateStore.IdFor("shop") + ".log");
+        Directory.CreateDirectory(_paths.LogDir);
+        File.WriteAllLines(log, lines);
+        return log;
+    }
+
+    private static string Stamped(DateTimeOffset at, string text) => LogLine.Stamp(at) + text;
+
+    private string[] OutputLines() => _output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+
+    [Fact]
+    public async Task Logs_show_lines_without_their_times_and_name_the_file_on_the_error_stream()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string log = ShopLog(Stamped(now, "orihosts: start shop"), Stamped(now, "info: Shop.Web started"), "an old line");
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop"));
+
+        Assert.Equal(["orihosts: start shop", "info: Shop.Web started", "an old line"], OutputLines());
+        Assert.Contains(log, _screen.ToString());
+
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--timestamps", "--tail", "2"));
+        string time = now.ToLocalTime().ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal([$"{time} info: Shop.Web started", $"{time} an old line"], OutputLines());   // the old line takes the time before it
+    }
+
+    [Fact]
+    public async Task Logs_as_json_holds_the_path_and_no_path_line()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string log = ShopLog(
+            Stamped(now.AddMinutes(-10), "info: an hour of work"),
+            Stamped(now.AddSeconds(-2), "orihosts: start shop"),
+            Stamped(now.AddSeconds(-1), "info: Shop.Web started with --api-key made-up-key-123"));
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--since", "5m", "--json"));
+
+        JsonElement document = Document();
+        Assert.Equal(log, document.GetProperty("path").GetString());
+        Assert.Equal("output", document.GetProperty("source").GetString());
+        string[] lines = [.. document.GetProperty("lines").EnumerateArray().Select(l => l.GetString()!)];
+        Assert.Equal(2, lines.Length);
+        Assert.Equal("orihosts: start shop", lines[0]);
+        Assert.DoesNotContain("made-up-key-123", lines[1]);
+        Assert.False(document.GetProperty("truncated").GetBoolean());
+        Assert.True(document.GetProperty("timed").GetBoolean());
+        Assert.Equal(
+            now.AddSeconds(-2).ToUnixTimeMilliseconds(),
+            document.GetProperty("from").GetDateTimeOffset().ToUnixTimeMilliseconds());
+        Assert.False(document.TryGetProperty("matched", out _));
+        Assert.Contains(log, _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Until_match_ends_with_zero_and_for_ends_with_four_only_when_a_match_was_awaited()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string log = ShopLog(
+            Stamped(now.AddSeconds(-5), "orihosts: start shop"),
+            Stamped(now.AddSeconds(-4), "Now listening on: http://localhost:7811"));
+
+        // From --since on, a line that is there already is a match.
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--since", "start", "--until-match", "Now listening", "--json"));
+        Assert.True(Document().GetProperty("matched").GetBoolean());
+
+        // Without --since, only what comes after the end counts.
+        _output.GetStringBuilder().Clear();
+        Task<int> waiting = RunAsync("logs", "shop", "--until-match", "Application started", "--for", "20");
+        await Task.Delay(300);
+        await File.AppendAllTextAsync(log, Stamped(DateTimeOffset.UtcNow, "info: Application started.") + Environment.NewLine);
+        Assert.Equal(ExitCodes.Ok, await waiting);
+        Assert.Equal("info: Application started.", OutputLines()[^1]);
+
+        Assert.Equal(ExitCodes.StillStarting, await RunAsync("logs", "shop", "--until-match", "Now listening", "--for", "1"));
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--for", "1"));
+    }
+
+    [Fact]
+    public async Task A_follow_ends_with_one_when_the_host_ends_before_a_match()
+    {
+        ShopLog(Stamped(DateTimeOffset.UtcNow, "orihosts: start shop"));
+        var states = new RunStateStore(_paths.StateDir);
+        var state = new RunState {
+            Id = RunStateStore.IdFor("shop"),
+            Name = "shop",
+            WorkingDirectory = _temp.PathTo("code"),
+            Log = "shop.log",
+            ErrorLog = "shop.err.log",
+            SupervisorPid = 77,
+        };
+        states.Save(state);
+        _killer.Running.Add(77);
+
+        Task<int> following = RunAsync("logs", "shop", "--until-match", "never shown", "--for", "30");
+        await Task.Delay(300);
+        states.Save(state with { Exited = true, ExitCode = 1 });
+
+        Assert.Equal(ExitCodes.Failed, await following);
+        Assert.Contains("shop ended before a line matched", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Since_on_a_log_without_times_warns()
+    {
+        ShopLog("info: written by an older orihosts", "info: no times here");
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--since", "5m", "--json"));
+
+        JsonElement document = Document();
+        Assert.False(document.GetProperty("timed").GetBoolean());
+        Assert.Equal(2, document.GetProperty("lines").GetArrayLength());
+        Assert.Contains("warning:", _screen.ToString());
+        Assert.Contains("has no times", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_bad_pattern_is_a_usage_error()
+    {
+        ShopLog(Stamped(DateTimeOffset.UtcNow, "info: Shop.Web started"));
+
+        Assert.Equal(ExitCodes.Usage, await RunAsync("logs", "shop", "--until-match", "(unclosed"));
+        Assert.Equal(ExitCodes.Usage, await RunAsync("logs", "shop", "--since", "soon"));
+        Assert.Equal(ExitCodes.Usage, await RunAsync("logs", "shop", "--follow", "--json"));
+        Assert.Equal(ExitCodes.Usage, await RunAsync("logs", "shop", "--for", "0"));
+        Assert.Empty(_output.ToString());
+    }
+
+    [Fact]
+    public async Task A_failed_start_with_a_stamped_log_still_lists_the_build_errors()
+    {
+        string log = Path.Combine(_paths.LogDir, RunStateStore.IdFor("shop") + ".log");
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string[] lines = [
+            Stamped(now, "orihosts: start shop"),
+            Stamped(now, @"D:\x\shop\Program.cs(3,14): error CS1002: ; expected [D:\x\shop\Shop.Web.csproj]"),
+            Stamped(now, "The build failed. Fix the build errors and run again."),
+        ];
+        _spawner.OnSpawn = () => File.WriteAllLines(log, lines);
+
+        Assert.Equal(ExitCodes.Failed, await RunAsync("start", "shop", "--json"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal("build-failed", result.GetProperty("outcome").GetString());
+        JsonElement error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.Equal(@"D:\x\shop\Program.cs", error.GetProperty("file").GetString());
+        Assert.Equal(3, error.GetProperty("line").GetInt32());
+        Assert.Equal(
+            ["orihosts: start shop", lines[1][(LogLine.Stamp(now).Length)..], "The build failed. Fix the build errors and run again."],
+            result.GetProperty("logTail").EnumerateArray().Select(l => l.GetString()));
+
+        // In text mode the same lines are printed, without their times too.
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Failed, await RunAsync("start", "shop"));
+        Assert.Equal("The build failed. Fix the build errors and run again.", OutputLines()[^1]);
     }
 
     public void Dispose()

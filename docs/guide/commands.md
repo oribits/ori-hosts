@@ -69,8 +69,8 @@ not have to be in the catalog.
 
 ### JSON output
 
-`list`, `info`, `catalog`, `scan`, `port`, `newport` and `doctor` take `--json`, and so do the commands that change
-what runs: `start`, `stop`, `restart`, `up`, `down` and `build`. The JSON goes to standard output with camel-case
+`list`, `info`, `catalog`, `scan`, `port`, `newport`, `doctor` and `logs` take `--json`, and so do the commands that
+change what runs: `start`, `stop`, `restart`, `up`, `down` and `build`. The JSON goes to standard output with camel-case
 property names. Command lines in it are already masked (see [How it works](how-it-works.md#masking-secrets)).
 Warnings and errors go to standard error, so standard output holds the JSON and nothing else.
 
@@ -291,16 +291,61 @@ orihosts logs <name> [options]
 | Argument or option | Description |
 |---|---|
 | `<name>` | The host whose output to show. |
-| `--tail <tail>` | How many lines from the end. Default: `40`. |
+| `--tail <tail>` | How many lines from the end. Default: `40`. With `--since`, the most lines to show, the newest kept. Default: `1000`. |
 | `-f`, `--follow` | Keep reading as it grows; Ctrl+C ends. |
+| `--since <when>` | The lines from a time on: `90s`, `5m` or `2h` ago, `HH:mm` or `HH:mm:ss` today, a date and time such as `2026-12-05T14:30` (local unless it names a zone), or `start` or `rebuild`: from the last start of the host, or the last rebuild `dotnet watch` made. |
+| `--until-match <regex>` | Follow until a line matches this regular expression, then end. At most `start.timeoutSec` unless `--for` says otherwise. |
+| `--for <sec>` | Follow for this many seconds, then end. |
+| `--timestamps` | Put the local time each line was written (`HH:mm:ss.fff`) before it. |
 | `--app` | The app's own newest log file, not the captured output. |
 | `--errors` | Only what the host wrote to its error stream. |
 | `--raw` | Show lines as written, without masking what looks like a secret. |
+| `--json` | Write one JSON document. A follow then needs an end: `--for` or `--until-match`. |
 
 The captured output is the log `start` writes. The app's own log is the newest `*.log` file in the project's
 `App_Data\logs` folder. Without `--app` or `--errors`, the command shows the captured output, or the app's log when
-nothing was captured. The first line is the path of the file shown. Lines that look like they hold a secret are
-masked unless you add `--raw`. Exit code `1` when there is no log.
+nothing was captured. The path of the file shown goes to standard error, so standard output holds the log lines
+alone. Lines that look like they hold a secret are masked unless you add `--raw`. Exit code `1` when there is no
+log.
+
+The supervisor puts the time before every line it captures (see [How it works](how-it-works.md#logs)); the
+command leaves it out unless you add `--timestamps`. `--since start` begins at the line `orihosts: start <name>`,
+`--since rebuild` at the last `orihosts: rebuild` (or at the start, with a warning, when there was no rebuild yet).
+A log without times, such as the app's own log or one an older `orihosts` captured, cannot be read by time:
+`--since` then warns and shows the last `--tail` lines.
+
+`--until-match` and `--for` follow the log without `-f`. The pattern is tried on each line as written, before
+masking and without its time. With `--since`, every line from that point on counts, so a line that is there
+already ends the command at once: `orihosts logs shop --since rebuild --until-match "Now listening"`. Without
+`--since`, the last lines are shown as usual but only new lines count. A bounded follow ends with:
+
+| Exit code | When |
+|---|---|
+| `0` | A line matched; or `--for` ran out and no `--until-match` was given. |
+| `1` | The host `orihosts` started ended before a line matched (not checked for `--app`). |
+| `2` | The pattern is not a regular expression the tool can use, `--since` cannot be read, or `--json` was given with a `-f` that has no end. |
+| `4` | The time ran out before a line matched. |
+
+With `--json` the command writes one document when it ends; with a bounded follow it holds every line shown:
+
+```json
+{
+  "path": "C:\\Users\\you\\AppData\\Local\\orihosts\\logs\\shop.log",
+  "source": "output",
+  "lines": [ "orihosts: rebuild", "…", "Now listening on: https://localhost:7412" ],
+  "truncated": false,
+  "timed": true,
+  "from": "2026-12-05T13:57:39.296+00:00",
+  "to": "2026-12-05T13:57:41.020+00:00",
+  "matched": true
+}
+```
+
+`source` is `output`, `errors` or `app`. `lines` are what the text output would print. `truncated` says that more
+lines qualified than were kept. `timed` says whether the log has times; `false` means `--since` was not honoured.
+`from` and `to` are the times of the first and last line, and `matched` is there only with `--until-match`. A
+failure (no such host, no log yet, a bad option) is plain text on standard error with its exit code, and standard
+output stays empty.
 
 ### watch
 

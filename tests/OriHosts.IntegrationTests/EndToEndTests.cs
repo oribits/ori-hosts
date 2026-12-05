@@ -91,8 +91,21 @@ public sealed class EndToEndTests : IDisposable
             Assert.Contains("Stopped Sample.Worker", stopped.Output);
 
             // Asked to finish, not killed: the app got to write its last line.
-            (int ExitCode, string Output) log = Tool("logs", "Sample.Worker", "--tail", "20");
+            // The standard output is the log lines alone, without their times; the file is named on the error stream.
+            (int ExitCode, string Output, string Error) log = ToolApart("logs", "Sample.Worker", "--tail", "20");
             Assert.Contains("Sample.Worker is stopping gracefully.", log.Output);
+            Assert.Contains("sample.worker.log", log.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(".log", log.Output.Split('\n')[0]);
+            Assert.DoesNotMatch(@"(?m)^\d{4}-\d\d-\d\dT", log.Output);
+
+            // The supervisor marked where the run began and put a time before every line.
+            (int ExitCode, string Output, string Error) since = ToolApart("logs", "Sample.Worker", "--since", "start", "--timestamps");
+            Assert.True(since.ExitCode == 0, since.Error);
+            Assert.Contains("orihosts: start Sample.Worker", since.Output);
+            Assert.Contains("Sample.Worker is stopping gracefully.", since.Output);
+            Assert.All(
+                since.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                line => Assert.Matches(@"^\d\d:\d\d:\d\d\.\d{3} ", line));
             Assert.DoesNotContain("Sample.Worker", Tool("list", "--no-health", "--json").Output);
             Assert.Empty(Directory.GetFiles(_temp.PathTo("home", "state")));
         }

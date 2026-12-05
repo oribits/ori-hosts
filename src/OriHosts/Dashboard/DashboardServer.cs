@@ -227,7 +227,7 @@ public sealed class DashboardServer : IAsyncDisposable
                     IReadOnlyList<LogFile> files = await LogFilesAsync(workspace, context);
                     string? file = Pick(files, context.Request.Query["source"].ToString())?.Path;
                     int tail = int.TryParse(context.Request.Query["tail"], out int wanted) ? Math.Clamp(wanted, 1, 2000) : 200;
-                    IReadOnlyList<string> lines = file is null ? [] : [.. LogTailer.Tail(file, tail).Select(l => Redactor.Redact(l).Value)];
+                    IReadOnlyList<string> lines = file is null ? [] : [.. LogTailer.Tail(file, tail).Select(Shown)];
                     await Write(context, new LogJson(file, lines, [.. files.Select(f => SourceName(f.Source)).Distinct()]), Json.LogJson);
                 }));
 
@@ -240,7 +240,7 @@ public sealed class DashboardServer : IAsyncDisposable
                         throw new HostNotFoundException("No log found for that host.");
                     StartEvents(context);
                     await foreach (string line in LogTailer.FollowAsync(file, 0, context.RequestAborted)) {
-                        await SendAsync(context, "line", JsonSerializer.Serialize(Redactor.Redact(line).Value, Json.String));
+                        await SendAsync(context, "line", JsonSerializer.Serialize(Shown(line), Json.String));
                     }
                 }));
 
@@ -642,6 +642,9 @@ public sealed class DashboardServer : IAsyncDisposable
         "app" => files.FirstOrDefault(f => f.Source == LogSource.App),
         _ => files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault(),
     };
+
+    /// <summary>A log line as the page shows it: without the time the supervisor put before it, masked.</summary>
+    private static string Shown(string line) => Redactor.Redact(LogLine.Parse(line).Text).Value;
 
     private static string SourceName(LogSource source) => source switch {
         LogSource.CapturedErrors => "errors",

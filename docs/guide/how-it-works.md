@@ -96,7 +96,7 @@ The supervisor:
   and a Ctrl+C sent to the host reaches nothing else;
 - starts with the signed-in user's environment, or with the terminal's when `start.environment` is `"inherit"`, plus
   the host's `env` from `orihosts.json`;
-- starts the host and writes its output to the log files;
+- starts the host and writes its output to the log files, each line with its time;
 - puts the host in a Windows job that ends every process in it when the supervisor ends, so nothing is left behind;
 - records the host's state: name, project, profile, watch, pids and log files;
 - listens on a named pipe, open to the current user only, for a request to stop.
@@ -115,6 +115,18 @@ The captured output of a host is in the logs folder (`%LOCALAPPDATA%\orihosts\lo
 The file name is the host's name with `\ / : * ? " < > | @` and spaces replaced by `_`, so `shop/api` writes
 `shop_api.log`. When the host starts again, the previous run's files become `<name>.previous.log` and
 `<name>.err.previous.log`. A log that grows past 20 MB is moved to the `.previous` name too, and a new one begins.
+
+The supervisor puts the time each line came before it, in UTC and always as wide: `2026-12-05T14:30:01.250Z `,
+then the line as the host wrote it. It also writes two lines of its own into `<name>.log`, stamped the same way, so
+that a reader can find where something began:
+
+- `orihosts: start <name>` just before it starts the host;
+- `orihosts: rebuild` when `dotnet watch` begins again after a change: before its line that says a file changed or
+  the app restarts, or before the first line of the build that follows when it was waiting for a fix or for a file
+  to change.
+
+`orihosts logs` and the dashboard leave the times out unless asked for them (`--timestamps`), and use them for
+`--since`. A log captured by an older `orihosts` has no times; its lines are shown as they are.
 
 `orihosts logs --app` reads the app's own newest `*.log` file in `App_Data\logs` under the project folder instead.
 

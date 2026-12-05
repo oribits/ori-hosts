@@ -104,6 +104,22 @@ public sealed record HostActionJson(
 /// <summary>The port a start was refused for, and what holds it.</summary>
 public sealed record PortConflictJson(int Port, int HolderPid, string? HolderName, string? HolderKind);
 
+/// <summary>
+/// What <c>logs --json</c> read. Source: output, errors or app. Lines are as the text output would print them: no
+/// stamps unless asked for with --timestamps, masked unless --raw. Truncated: more lines qualified than were kept (the
+/// newest are). Timed: the log has times, so --since could be honoured. From and To: the times of the first and last
+/// line. Matched: whether --until-match found its line; absent without it.
+/// </summary>
+public sealed record LogsJson(
+    string Path,
+    string Source,
+    IReadOnlyList<string> Lines,
+    bool Truncated,
+    bool Timed,
+    DateTimeOffset? From,
+    DateTimeOffset? To,
+    bool? Matched);
+
 /// <summary>The outcomes a <see cref="HostActionJson"/> can have, and the exit code each stands for.</summary>
 public static class ActionOutcomes
 {
@@ -141,6 +157,7 @@ public static class ActionOutcomes
 [JsonSerializable(typeof(PortJson))]
 [JsonSerializable(typeof(IReadOnlyList<Finding>))]
 [JsonSerializable(typeof(ActionReportJson))]
+[JsonSerializable(typeof(LogsJson))]
 internal sealed partial class OutputJsonContext : JsonSerializerContext;
 
 public static class JsonOutput
@@ -159,4 +176,7 @@ public static class JsonOutput
 
     public static void Write(TextWriter writer, ActionReportJson report) =>
         writer.WriteLine(JsonSerializer.Serialize(report, OutputJsonContext.Default.ActionReportJson));
+
+    public static void Write(TextWriter writer, LogsJson logs) =>
+        writer.WriteLine(JsonSerializer.Serialize(logs, OutputJsonContext.Default.LogsJson));
 }

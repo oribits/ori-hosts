@@ -27,7 +27,7 @@ public static class LifecycleCommands
         root.Subcommands.Add(Stop(context));
         root.Subcommands.Add(Restart(context));
         root.Subcommands.Add(KillAll(context));
-        root.Subcommands.Add(Logs(context));
+        root.Subcommands.Add(LogsCommand.Create(context));
     }
 
     /// <summary>The supervisor: this tool run again, hidden, to own one host. Not for people to call.</summary>
@@ -243,8 +243,10 @@ public static class LifecycleCommands
                 return Outcome(ActionOutcomes.Started, running + " It listens on no port.");
 
             case StartupOutcome.Failed:
-                // The lines a person sees, and the build errors among the whole output, masked like every log shown.
-                IReadOnlyList<string> tail = [.. LogTailer.Tail(plan.Log, 15).Select(line => Redactor.Redact(line).Value)];
+                // The lines a person sees, and the build errors among the whole output: without their times, masked like
+                // every log shown.
+                static string Shown(string line) => Redactor.Redact(LogLine.Parse(line).Text).Value;
+                IReadOnlyList<string> tail = [.. LogTailer.Tail(plan.Log, 15).Select(Shown)];
                 if (!context.JsonMode) {
                     foreach (string line in tail) {
                         context.Output.WriteLine(line);
@@ -252,7 +254,7 @@ public static class LifecycleCommands
                 }
 
                 IReadOnlyList<BuildDiagnostic> errors =
-                    BuildDiagnostics.Errors(LogTailer.Tail(plan.Log, 2000).Select(line => Redactor.Redact(line).Value));
+                    BuildDiagnostics.Errors(LogTailer.Tail(plan.Log, 2000).Select(Shown));
                 string failed = $"{plan.Name} stopped after {Render.Span(result.Elapsed)} without starting. " +
                     $"The whole output is in {plan.Log}.";
                 context.Error(failed);
@@ -521,54 +523,6 @@ public static class LifecycleCommands
 
             await StopHostsAsync(context, targets, force, parse.GetValue(now), dryRun, cancellation);
             return Report(context);
-        }));
-        return command;
-    }
-
-    private static Command Logs(CliContext context)
-    {
-        var name = new Argument<string>("name") { Description = "The host whose output to show." };
-        var tail = new Option<int>("--tail") { Description = "How many lines from the end.", DefaultValueFactory = _ => 40 };
-        var follow = new Option<bool>("--follow") { Description = "Keep reading as it grows; Ctrl+C ends." };
-        var app = new Option<bool>("--app") { Description = "The app's own newest log file, not the captured output." };
-        var errors = new Option<bool>("--errors") { Description = "Only what the host wrote to its error stream." };
-        var raw = new Option<bool>("--raw") { Description = "Show lines as written, without masking what looks like a secret." };
-        follow.Aliases.Add("-f");
-        var command = new Command(
-            "logs",
-            "Show a host's output: what start captured, or else the app's own newest log.") { name, tail, follow, app, errors, raw };
-        command.Aliases.Add("log");
-        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
-            string wanted = parse.GetValue(name)!;
-            HostWorkspace workspace = context.Workspace;
-            IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(all: true, health: false, cancellation: cancellation);
-            RunningHost? running = workspace.SelectOneRunning(hosts, wanted).FirstOrDefault();
-            CatalogEntry? entry = running?.Entry ?? workspace.FindEntries(wanted).FirstOrDefault();
-            IReadOnlyList<LogFile> files =
-                new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? entry?.Name ?? wanted, entry, running);
-            LogFile? file = parse.GetValue(errors) ? files.FirstOrDefault(f => f.Source == LogSource.CapturedErrors) :
-                parse.GetValue(app) ? files.FirstOrDefault(f => f.Source == LogSource.App) :
-                files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault();
-            if (file is null) {
-                throw new CliException(
-                    $"No log found for '{wanted}'. 'orihosts start' captures one; an Orchard app also writes App_Data/logs.");
-            }
-
-            context.Console.MarkupLineInterpolated($"[grey]{file.Path}[/]");
-            Func<string, string> show = parse.GetValue(raw) ? (Func<string, string>)(line => line) : line => Redactor.Redact(line).Value;
-            if (!parse.GetValue(follow)) {
-                foreach (string line in LogTailer.Tail(file.Path, parse.GetValue(tail))) {
-                    context.Output.WriteLine(show(line));
-                }
-
-                return ExitCodes.Ok;
-            }
-
-            await foreach (string line in LogTailer.FollowAsync(file.Path, parse.GetValue(tail), cancellation)) {
-                context.Output.WriteLine(show(line));
-            }
-
-            return ExitCodes.Ok;
         }));
         return command;
     }

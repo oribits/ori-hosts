@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using OriHosts.Logs;
 using OriHosts.Platform.Windows;
 using OriHosts.State;
 
@@ -36,7 +37,7 @@ public sealed class Supervisor
         // The Ctrl+C sent to the host arrives here too: this process must outlive it to record how the host ended.
         Console.CancelKeyPress += (_, e) => e.Cancel = true;
 
-        using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes);
+        using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes, _plan.Watch);
         var start = new ProcessStartInfo(_plan.File) {
             WorkingDirectory = _plan.WorkingDirectory,
             UseShellExecute = false,
@@ -59,6 +60,8 @@ public sealed class Supervisor
         child.OutputDataReceived += (_, e) => log.Write(e.Data, error: false);
         child.ErrorDataReceived += (_, e) => log.Write(e.Data, error: true);
 
+        // Where this run begins in the log, for 'orihosts logs --since start'.
+        log.Mark(LogMarker.Start, _plan.Name);
         try {
             child.Start();
         }
@@ -190,26 +193,34 @@ public sealed class Supervisor
         }
     }
 
-    /// <summary>Writes the host's output: everything to the log, errors also to the error log, both capped in size.</summary>
+    /// <summary>
+    /// Writes the host's output: everything to the log, errors also to the error log, both capped in size. Every line
+    /// gets the time it came (see <see cref="LogLine"/>); under <c>dotnet watch</c> a mark goes before each rebuild.
+    /// </summary>
     private sealed class LogSink : IDisposable
     {
         private readonly Lock _gate = new();
         private readonly string _logPath;
         private readonly string _errorPath;
         private readonly long _maxBytes;
+        private readonly LineStamper _logStamper = new();
+        private readonly LineStamper _errorStamper = new();
+        private readonly RebuildDetector? _rebuilds;
         private StreamWriter _log;
         private StreamWriter _errors;
 
-        public LogSink(string logPath, string errorPath, long maxBytes)
+        public LogSink(string logPath, string errorPath, long maxBytes, bool watch)
         {
             _logPath = logPath;
             _errorPath = errorPath;
             _maxBytes = maxBytes;
+            _rebuilds = watch ? new RebuildDetector() : null;
             Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
             _log = Open(logPath);
             _errors = Open(errorPath);
         }
 
+        /// <summary>One line of the host's output, as it came, from either stream.</summary>
         public void Write(string? line, bool error)
         {
             if (line is null) {
@@ -217,14 +228,27 @@ public sealed class Supervisor
             }
 
             lock (_gate) {
-                _log = Append(_log, _logPath, line);
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                if (_rebuilds?.BeginsRebuild(line) == true) {
+                    _log = Append(_log, _logPath, _logStamper, LogLine.MarkerText(LogMarker.Rebuild), now);
+                }
+
+                _log = Append(_log, _logPath, _logStamper, line, now);
                 if (error) {
-                    _errors = Append(_errors, _errorPath, line);
+                    _errors = Append(_errors, _errorPath, _errorStamper, line, now);
                 }
             }
         }
 
-        private StreamWriter Append(StreamWriter writer, string path, string line)
+        /// <summary>A line of the supervisor's own in the log: a mark a reader can find (orihosts: start shop).</summary>
+        public void Mark(LogMarker marker, string? name = null)
+        {
+            lock (_gate) {
+                _log = Append(_log, _logPath, _logStamper, LogLine.MarkerText(marker, name), DateTimeOffset.UtcNow);
+            }
+        }
+
+        private StreamWriter Append(StreamWriter writer, string path, LineStamper stamper, string line, DateTimeOffset now)
         {
             try {
                 if (writer.BaseStream.Length > _maxBytes) {
@@ -239,7 +263,7 @@ public sealed class Supervisor
                     writer = Open(path);
                 }
 
-                writer.WriteLine(line);
+                writer.Write(stamper.Apply(line + writer.NewLine, now));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException) {
                 // A line that cannot be written is lost; the host it came from is not.
