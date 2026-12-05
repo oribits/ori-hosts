@@ -35,6 +35,7 @@ public sealed class Supervisor
     private string? _phase;
     private DateTimeOffset? _phaseAt;
     private bool _lastBuildFailed;
+    private DateTimeOffset? _rebuildAt;
 
     public Supervisor(LaunchPlan plan)
     {
@@ -53,7 +54,7 @@ public sealed class Supervisor
         // The Ctrl+C sent to the host arrives here too: this process must outlive it to record how the host ended.
         Console.CancelKeyPress += (_, e) => e.Cancel = true;
 
-        using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes, _plan.Watch ? OnPhase : null);
+        using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes, _plan.Watch ? OnWatch : null);
         var start = new ProcessStartInfo(_plan.File) {
             WorkingDirectory = _plan.WorkingDirectory,
             UseShellExecute = false,
@@ -183,15 +184,22 @@ public sealed class Supervisor
     }
 
     /// <summary>
-    /// Under dotnet watch: the output says the phase changed. The record is written again only then, not for every
-    /// line, and not before the run's first record or after its last.
+    /// Under dotnet watch: the output says the phase changed, or a rebuild began (at <paramref name="rebuildAt"/>, the
+    /// time of its mark). The record is written again only then, not for every line, and not before the run's first
+    /// record or after its last.
     /// </summary>
-    private void OnPhase(string phase, bool lastBuildFailed)
+    private void OnWatch(string phase, bool lastBuildFailed, DateTimeOffset? rebuildAt)
     {
         lock (_record) {
-            _phase = phase;
-            _phaseAt = DateTimeOffset.Now;
-            _lastBuildFailed = lastBuildFailed;
+            // A rebuild is a new building phase, even when the one before was building too: after the first start,
+            // which watch does not report, the record still says building.
+            if (phase != _phase || lastBuildFailed != _lastBuildFailed || rebuildAt is not null) {
+                _phase = phase;
+                _phaseAt = DateTimeOffset.Now;
+                _lastBuildFailed = lastBuildFailed;
+            }
+
+            _rebuildAt = rebuildAt ?? _rebuildAt;
             if (_recorded && !_exited) {
                 Write();
             }
@@ -217,6 +225,7 @@ public sealed class Supervisor
             Phase = _phase,
             PhaseAt = _phaseAt,
             LastBuildFailed = _lastBuildFailed,
+            RebuildAt = _rebuildAt,
         });
 
     /// <summary>Asks a running supervisor to stop its host. True when it answered.</summary>
@@ -247,7 +256,7 @@ public sealed class Supervisor
     /// <summary>
     /// Writes the host's output: everything to the log, errors also to the error log, both capped in size. Every line
     /// gets the time it came (see <see cref="LogLine"/>); under <c>dotnet watch</c> a mark goes before each rebuild, and
-    /// a change of phase is passed on for the record.
+    /// a change of phase or a rebuild is passed on for the record.
     /// </summary>
     private sealed class LogSink : IDisposable
     {
@@ -259,20 +268,20 @@ public sealed class Supervisor
         private readonly LineStamper _errorStamper = new();
         private readonly RebuildDetector? _rebuilds;
         private readonly WatchPhaseTracker? _phases;
-        private readonly Action<string, bool>? _onPhase;
+        private readonly Action<string, bool, DateTimeOffset?>? _onWatch;
         private StreamWriter _log;
         private StreamWriter _errors;
 
-        // onPhase: under dotnet watch, what to tell when the phase changes (the phase, and whether the last change
-        // failed to build); null without watch.
-        public LogSink(string logPath, string errorPath, long maxBytes, Action<string, bool>? onPhase)
+        // onWatch: under dotnet watch, what to tell when the phase changes or a rebuild begins (the phase, whether the
+        // last change failed to build, and the time of the rebuild's mark when one began); null without watch.
+        public LogSink(string logPath, string errorPath, long maxBytes, Action<string, bool, DateTimeOffset?>? onWatch)
         {
             _logPath = logPath;
             _errorPath = errorPath;
             _maxBytes = maxBytes;
-            _onPhase = onPhase;
-            _rebuilds = onPhase is null ? null : new RebuildDetector();
-            _phases = onPhase is null ? null : new WatchPhaseTracker();
+            _onWatch = onWatch;
+            _rebuilds = onWatch is null ? null : new RebuildDetector();
+            _phases = onWatch is null ? null : new WatchPhaseTracker();
             Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
             _log = Open(logPath);
             _errors = Open(errorPath);
@@ -287,7 +296,8 @@ public sealed class Supervisor
 
             lock (_gate) {
                 DateTimeOffset now = DateTimeOffset.UtcNow;
-                if (_rebuilds?.BeginsRebuild(line) == true) {
+                bool rebuild = _rebuilds?.BeginsRebuild(line) == true;
+                if (rebuild) {
                     _log = Append(_log, _logPath, _logStamper, LogLine.MarkerText(LogMarker.Rebuild), now);
                 }
 
@@ -296,8 +306,8 @@ public sealed class Supervisor
                     _errors = Append(_errors, _errorPath, _errorStamper, line, now);
                 }
 
-                if (_phases?.Read(line) == true) {
-                    _onPhase!(_phases.Phase, _phases.LastBuildFailed);
+                if (_phases?.Read(line) == true || rebuild) {
+                    _onWatch!(_phases!.Phase, _phases.LastBuildFailed, rebuild ? now : null);
                 }
             }
         }

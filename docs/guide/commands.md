@@ -120,7 +120,8 @@ they would otherwise print as they go ("Starting…", the phases) goes to standa
   errors found in its log: `file`, `line`, `column`, `severity`, `code`, `message`, `project`) and `logTail`, and so
   does a `wait` that failed; a `build` that failed adds `errors`. A start refused for a taken port adds `port` (`port`, `holderPid`,
   `holderName`, and `holderKind` when the holder is a host) and, when the holder is the same project in the main
-  checkout or another worktree, `hint`.
+  checkout or another worktree, `hint`. A wait under `dotnet watch` that ended while watch had not reacted to a
+  saved file adds `unseenChange` (the file) and `hint` (see [`wait`](#wait)).
 - `error` is there only when the command ended on a failure of its own, such as a name that matches nothing or a
   broken config: `kind` is `not-found`, `usage`, `config`, `refused`, `failed` or `interrupted`, and `message` says
   what happened. The results gathered before it are still listed.
@@ -551,8 +552,27 @@ not running.
 | `not-running`: nothing of that name runs. | `1` |
 | `timed-out`: still starting when the timeout ran out. It keeps going. | `4` |
 
-Right after you save a file, `dotnet watch` may not have begun to rebuild yet, and `wait` then sees the host as it
-was. `orihosts logs <name> --since rebuild` shows what the last rebuild printed.
+Under `dotnet watch`, `wait` is meant to run right after you save a file. The host is not ready while watch builds
+or hot-reloads a change, even though its app still answers with the code from before it; and a host that runs, or
+whose build failed, counts only once watch has taken in every file saved since its last rebuild began. A file
+counts when it is in the project's folder or in that of a project it references, outside `bin`, `obj`,
+`node_modules` and folders whose name begins with a dot. Watch reacts to a save within a fraction of a second, so
+when it has not reacted after 3 seconds (a file it does not watch, or a save it missed, such as one made while it
+restarted the app), the wait ends as things are. The result then names the file in `unseenChange` and its
+`message` and `hint` say so: the host may run the code from before that file. Save it again, or restart the host.
+`orihosts logs <name> --since rebuild` shows what the last rebuild printed.
+
+```json
+{
+  "name": "shop/api",
+  "action": "wait",
+  "outcome": "ready",
+  "url": "http://localhost:7401",
+  "message": "shop/api is up at http://localhost:7401 (200) after 3s. dotnet watch has not reacted to D:\\x\\shop\\src\\Shop.Api\\notes.txt, saved after its last build, so this may be the code from before it.",
+  "hint": "If that file matters to the app, save it again so that dotnet watch takes it in, or 'orihosts restart shop/api'; 'orihosts logs shop/api --since rebuild' shows what watch did.",
+  "unseenChange": "D:\\x\\shop\\src\\Shop.Api\\notes.txt"
+}
+```
 
 ### killall
 

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using OriHosts.Core.Tests;
 
@@ -233,6 +235,67 @@ public sealed class EndToEndTests : IDisposable
         finally {
             Tool("stop", "Acme.Broken", "--now");
         }
+    }
+
+    [Fact]
+    public async Task A_wait_right_after_a_save_under_watch_answers_with_the_new_code()
+    {
+        if (!OperatingSystem.IsWindows()) {
+            return;
+        }
+
+        // A made-up web app on a port nobody uses, run under dotnet watch.
+        int port = FreePort();
+        _temp.Write(
+            Path.Combine("acme", "Shop.Web", "Properties", "launchSettings.json"),
+            $$"""{ "profiles": { "http": { "commandName": "Project", "applicationUrl": "http://localhost:{{port}}" } } }""");
+        string program = _temp.Write(Path.Combine("acme", "Shop.Web", "Program.cs"), Answering("the old code"));
+        string project = _temp.Write(
+            Path.Combine("acme", "Shop.Web", "Shop.Web.csproj"),
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup>
+                <TargetFramework>{Framework}</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+              </PropertyGroup>
+            </Project>
+            """);
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        try {
+            (int ExitCode, string Output, string Error) started =
+                ToolApart("start", project, "--watch", "--healthy", "--timeout", "150", "--json");
+            Assert.True(started.ExitCode == 0, started.Output + started.Error);
+            Assert.Equal("the old code", await http.GetStringAsync(new Uri($"http://localhost:{port}/")));
+
+            // Save a change, and wait at once, as a coding agent does: the first change hot reload applies after a start
+            // takes a few seconds, and dotnet watch has not even seen the save yet.
+            File.WriteAllText(program, Answering("the new code"));
+            (int ExitCode, string Output, string Error) waited = ToolApart("wait", "Shop.Web", "--healthy", "--timeout", "120", "--json");
+
+            Assert.True(waited.ExitCode == 0, waited.Output + waited.Error);
+            using JsonDocument document = JsonDocument.Parse(waited.Output);
+            JsonElement result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+            Assert.Equal("ready", result.GetProperty("outcome").GetString());
+            Assert.False(result.TryGetProperty("unseenChange", out _), waited.Output);
+            Assert.Equal("the new code", await http.GetStringAsync(new Uri($"http://localhost:{port}/")));
+        }
+        finally {
+            Tool("stop", "Shop.Web", "--now");
+        }
+
+        static string Answering(string text) => $"""
+            WebApplication app = WebApplication.CreateBuilder(args).Build();
+            app.MapGet("/", () => "{text}");
+            app.Run();
+            """;
+    }
+
+    /// <summary>A port nothing listens on just now.</summary>
+    private static int FreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     public void Dispose() => _temp.Dispose();

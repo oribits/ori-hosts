@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
@@ -90,7 +89,14 @@ public enum StartupOutcome
     Unhealthy,
 }
 
-public sealed record StartupResult(StartupOutcome Outcome, RunningHost? Host, string Phase, TimeSpan Elapsed);
+public sealed record StartupResult(StartupOutcome Outcome, RunningHost? Host, string Phase, TimeSpan Elapsed)
+{
+    /// <summary>
+    /// Under dotnet watch: a file saved after the last change watch took in, which watch did not react to in time
+    /// (<see cref="SourceChanges.NoticeTime"/>). What the host does may be from before it. Null when there is none.
+    /// </summary>
+    public string? NotTakenIn { get; init; }
+}
 
 /// <summary>How this tool is run again as a supervisor: the program, and the arguments that come before its own.</summary>
 public sealed record SelfCommand(string File, IReadOnlyList<string> Arguments);
@@ -99,6 +105,14 @@ public sealed record SelfCommand(string File, IReadOnlyList<string> Arguments);
 public sealed class HostLifecycle
 {
     public const string SupervisorCommandName = "__run";
+
+    /// <summary>What a wait says while dotnet watch has yet to react to a file saved after its last change.</summary>
+    public const string ChangePhase = "waiting for watch";
+
+    private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(1500);
+
+    // While dotnet watch is at a change (or has yet to see one) and the app answers: it is about to be done.
+    private static readonly TimeSpan QuickPoll = TimeSpan.FromMilliseconds(400);
 
     private readonly HostWorkspace _workspace;
     private readonly IDetachedSpawner _spawner;
@@ -110,6 +124,9 @@ public sealed class HostLifecycle
         _spawner = spawner;
         _self = self;
     }
+
+    /// <summary>The clock a wait counts its time and makes its pauses by.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// Works out what starting a name means and checks it may go ahead. Changes nothing, so a dry run can stop here.
@@ -413,6 +430,12 @@ public sealed class HostLifecycle
     /// Waits until the target's app answers HTTP (or simply runs, when it has no address); or its supervisor ends with
     /// no app; or dotnet watch says the code did not build, or that the app ended; or time runs out. The phase it is in
     /// (building, starting, answering) goes to <paramref name="onPhase"/>, with whether it changed.
+    /// <para>
+    /// Under dotnet watch the app is not ready while watch is at a change (it builds, or applies it), and none of
+    /// these ends counts while a file was saved after the last change watch took in: watch gets
+    /// <see cref="SourceChanges.NoticeTime"/> to react to it, after which the wait ends as things are and names the
+    /// file (<see cref="StartupResult.NotTakenIn"/>).
+    /// </para>
     /// </summary>
     public async Task<StartupResult> WaitAsync(
         WaitTarget target,
@@ -420,55 +443,64 @@ public sealed class HostLifecycle
         Action<string, bool>? onPhase = null,
         CancellationToken cancellation = default)
     {
-        var clock = Stopwatch.StartNew();
+        long began = Time.GetTimestamp();
         string phase = "";
         bool serverError = false;
+        var changes = new UnseenChanges();
         while (true) {
+            TimeSpan elapsed = Time.GetElapsedTime(began);
+            StartupResult Result(StartupOutcome outcome, RunningHost? host) =>
+                new(outcome, host, phase, elapsed) { NotTakenIn = changes.NotTakenIn };
+
             var mine = _workspace.Discovery.Discover(_workspace.TakeSnapshot()).Where(h => IsTarget(h, target)).ToList();
             RunningHost? app = mine.FirstOrDefault(h => !h.Pending);
             RunningHost? pending = mine.FirstOrDefault(h => h.Pending);
             bool supervised = target.SupervisorPid is { } supervisor && _workspace.Killer.IsRunning(supervisor);
             if (app is null && pending is null && !supervised) {
-                return new StartupResult(StartupOutcome.Failed, null, phase, clock.Elapsed);
+                return Result(StartupOutcome.Failed, null);
             }
+
+            // Under watch, a file saved since the last change it took in: what it says now may be from before that file.
+            bool unseen = (app ?? pending) is { } watched && changes.Hold(watched, elapsed);
 
             // Under watch, nothing more will come until a file changes: a build that failed, or an app that ended.
-            if (app is { WatchPhase: WatchPhase.BuildFailed } or { LastBuildFailed: true }) {
-                return new StartupResult(StartupOutcome.BuildFailed, app, phase, clock.Elapsed);
+            if (!unseen && app is { WatchPhase: WatchPhase.BuildFailed } or { LastBuildFailed: true }) {
+                return Result(StartupOutcome.BuildFailed, app);
             }
 
-            if (app is null && pending?.Status is HostStatus.BuildFailed or HostStatus.Waiting) {
+            if (!unseen && app is null && pending?.Status is HostStatus.BuildFailed or HostStatus.Waiting) {
                 StartupOutcome ended = pending.Status == HostStatus.BuildFailed ? StartupOutcome.BuildFailed : StartupOutcome.Failed;
-                return new StartupResult(ended, pending, phase, clock.Elapsed);
+                return Result(ended, pending);
             }
 
-            string now = app is null ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
+            // Under watch, an app that answers while watch builds or applies a change still runs the code from before it.
+            bool busy = unseen || app is { WatchPhase: WatchPhase.Building };
+            string now = unseen ? ChangePhase : app is null || busy ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
             onPhase?.Invoke(now, now != phase);
             phase = now;
 
-            if (app is not null && app.Ports.Count > 0) {
+            if (!busy && app is not null && app.Ports.Count > 0) {
                 await _workspace.Probe.CheckAsync([app], TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
                 serverError = app.Status == HostStatus.Error;
                 if (app.Status == HostStatus.Up || (serverError && !options.Healthy)) {
-                    return new StartupResult(StartupOutcome.Up, app, phase, clock.Elapsed);
+                    return Result(StartupOutcome.Up, app);
                 }
 
                 if (app.Status == HostStatus.Running) {
-                    return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
+                    return Result(StartupOutcome.Running, app);
                 }
             }
-            else if (app is not null && !target.ExpectsPort && DateTime.Now - app.Started > TimeSpan.FromSeconds(2)) {
+            else if (!busy && app is not null && !target.ExpectsPort && DateTime.Now - app.Started > TimeSpan.FromSeconds(2)) {
                 // A worker: nothing to ask, so running for a moment without falling over is as good as it gets.
-                return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
+                return Result(StartupOutcome.Running, app);
             }
 
-            if (clock.Elapsed > options.Limit) {
+            if (elapsed > options.Limit) {
                 // Healthy was asked for and the last answer was a server error: it answers, but not well.
-                StartupOutcome late = serverError ? StartupOutcome.Unhealthy : StartupOutcome.StillStarting;
-                return new StartupResult(late, app ?? pending, phase, clock.Elapsed);
+                return Result(serverError ? StartupOutcome.Unhealthy : StartupOutcome.StillStarting, app ?? pending);
             }
 
-            await Task.Delay(1500, cancellation).ConfigureAwait(false);
+            await Task.Delay(busy ? QuickPoll : Poll, Time, cancellation).ConfigureAwait(false);
         }
     }
 

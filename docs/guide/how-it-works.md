@@ -123,12 +123,17 @@ Under watch, the supervisor reads `dotnet watch`'s own lines and keeps a phase i
 When a change does not compile while the app runs, `dotnet watch` keeps the app with the code from before the
 change. The phase stays `running` and the record says the last change did not build, until a later change builds.
 `dotnet watch` prints nothing when the app first comes up, so an app that started after the phase was last set
-counts as `running`. A record written by an older `orihosts` has no phase and reads as `building`.
+counts as `running`. A record written by an older `orihosts` has no phase and reads as `building`. The record also
+keeps when the last rebuild began, the time of its `orihosts: rebuild` mark (see [Logs](#logs)).
 
 `start` and `wait` use the phase: a build that failed ends the wait at once with `build-failed` and the build
-errors since the last rebuild, instead of waiting out the timeout while `dotnet watch` waits for a fix. These
-depend on the wording of `dotnet watch`'s messages, which a later SDK may change; a message that is not recognised
-leaves the phase as it was.
+errors since the last rebuild, instead of waiting out the timeout while `dotnet watch` waits for a fix; and while
+a change is built or applied, an app that still answers with the code from before it is not ready. They also
+compare the files of the project (and of the projects it references) with the time of the last rebuild: a file
+saved after it is a change `dotnet watch` has not taken in yet, and the wait holds until it has, or for at most 3
+seconds when it does not react (see [`wait`](commands.md#wait)). The look skips `bin`, `obj`, `node_modules` and
+dot-folders and stops at the first newer file. These depend on the wording of `dotnet watch`'s messages, which a
+later SDK may change; a message that is not recognised leaves the phase as it was.
 
 Because the supervisor is `orihosts` itself, run from the tool's folder, `dotnet tool update` cannot replace the
 tool's files while a host it started is running. Run `orihosts killall` first, stop any protected host the tool

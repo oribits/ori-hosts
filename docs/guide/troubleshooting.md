@@ -104,16 +104,24 @@ once with exit code `1` and the outcome `build-failed`, and list the build error
 `orihosts list` shows the host as `build failed`, or, when a later change did not build while the app runs, adds
 "last change did not build": the app then runs the code from before that change.
 
-Fix the error and save: `dotnet watch` builds again by itself. To see what the last rebuild printed, and then wait
-for the host:
+Fix the error and save: `dotnet watch` builds again by itself. Wait for the host right after the save; the wait
+holds until `dotnet watch` has taken the fix in, so it does not report the old errors again. To see what the last
+rebuild printed:
 
 ```text
-orihosts logs shop/api --since rebuild
 orihosts wait shop/api
+orihosts logs shop/api --since rebuild
 ```
 
-Right after you save, `dotnet watch` may not have begun to rebuild yet, so `wait` can still see the host as it was.
 `orihosts stop <name>` ends the watch.
+
+## A wait says `dotnet watch` has not reacted to a file
+
+A file of the project was saved after the last rebuild, and `dotnet watch` did not react to it within 3 seconds:
+it may not watch that file (one the project leaves out), or it missed the save, as it can when the file is saved
+while it restarts the app. The wait ends as things are and names the file (with `--json`, in `unseenChange`); the
+host may still run the code from before it. Save the file again to have `dotnet watch` take it in, or restart the
+host with `orihosts restart <name>`.
 
 ## "... stopped ... without starting"
 

@@ -92,7 +92,8 @@ public sealed record ActionErrorJson(string Kind, string Message);
 /// build-failed, unhealthy (--healthy), timed-out, launched (--no-wait) or skipped (up, after an earlier host failed);
 /// stop gives stopped, not-running, refused or still-running; build gives built or failed; wait gives ready, unhealthy,
 /// build-failed, timed-out, not-running or failed. A dry run gives the outcome it would aim for. Every text field is
-/// already redacted.
+/// already redacted. UnseenChange: under dotnet watch, a file saved after the last change watch took in that it did
+/// not react to before the wait ended, so the outcome may be that of the code from before it; absent otherwise.
 /// </summary>
 public sealed record HostActionJson(
     string Name,
@@ -111,7 +112,8 @@ public sealed record HostActionJson(
     IReadOnlyList<BuildDiagnostic>? Errors = null,
     IReadOnlyList<string>? LogTail = null,
     PortConflictJson? Port = null,
-    string? Hint = null);
+    string? Hint = null,
+    string? UnseenChange = null);
 
 /// <summary>The port a start was refused for, and what holds it.</summary>
 public sealed record PortConflictJson(int Port, int HolderPid, string? HolderName, string? HolderKind);

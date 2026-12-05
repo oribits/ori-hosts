@@ -85,14 +85,15 @@ orihosts start api --watch --json --healthy
 ```
 
 The command waits until `api` answers below 500 and writes one document to standard output; what it prints as it
-goes moves to standard error. The agent reads the `outcome` and the `url`, then makes its change and saves it.
-`dotnet watch` rebuilds, but right after the save it may not have begun, so the agent first waits for the rebuild
-mark in the log, then for the host:
+goes moves to standard error. The agent reads the `outcome` and the `url`, then makes its change, saves it, and
+waits at once:
 
 ```text
-orihosts logs api --since 15s --until-match "^orihosts: rebuild" --for 30
 orihosts wait api --healthy --json
 ```
+
+`dotnet watch` may not have seen the save yet when the wait begins, and it takes a moment to hot-reload the change
+or restart the app with it. The wait holds until it has: `ready` means the host runs the change.
 
 When the change does not build, the wait ends at once instead of running to its timeout, with exit code `1` and
 the build errors (trimmed):

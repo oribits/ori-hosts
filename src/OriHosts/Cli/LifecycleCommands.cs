@@ -266,6 +266,18 @@ public static class LifecycleCommands
         long elapsedMs = (long)result.Elapsed.TotalMilliseconds;
         string elapsed = Render.Span(result.Elapsed);
         string good = action == "wait" ? ActionOutcomes.Ready : ActionOutcomes.Started;
+
+        // Under watch, a file saved after the last change it took in, which it did not react to: said with any outcome.
+        string? unseen = result.NotTakenIn;
+        string seen = unseen is null ? "" :
+            $" dotnet watch has not reacted to {unseen}, saved after its last build, so this may be the code from before it.";
+        string? hint = unseen is null ? null :
+            $"If that file matters to the app, save it again so that dotnet watch takes it in, or 'orihosts restart {name}'; " +
+            $"'orihosts logs {name} --since rebuild' shows what watch did.";
+        if (unseen is not null) {
+            context.Warn($"dotnet watch has not reacted to {unseen}, saved after its last build. {hint}");
+        }
+
         HostActionJson Outcome(string outcome, string message) => context.Record(new HostActionJson(
             name,
             action,
@@ -278,7 +290,9 @@ public static class LifecycleCommands
             Profile: profile,
             Log: log,
             ElapsedMs: elapsedMs,
-            Message: message));
+            Message: message + seen,
+            Hint: hint,
+            UnseenChange: unseen));
 
         HostActionJson Failure(string outcome, string message, bool lastBuild)
         {
@@ -293,9 +307,11 @@ public static class LifecycleCommands
                 Profile: profile,
                 Log: log,
                 ElapsedMs: elapsedMs,
-                Message: message,
+                Message: message + seen,
                 Errors: errors.Count > 0 ? errors : null,
-                LogTail: tail));
+                LogTail: tail,
+                Hint: hint,
+                UnseenChange: unseen));
         }
 
         string whole = log is null ? "" : $" The whole output is in {log}.";

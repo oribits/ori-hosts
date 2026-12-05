@@ -103,6 +103,43 @@ public sealed class FakeHealthProbe : Health.IHealthProbe
     }
 }
 
+/// <summary>
+/// A clock that moves only when something pauses on it: the pause is over at once, and the clock has moved by its
+/// length. What happens meanwhile in the world can be done in <see cref="OnPause"/>, which gets the time so far.
+/// </summary>
+public sealed class FakeTime : TimeProvider
+{
+    private long _ticks;
+
+    public Action<TimeSpan>? OnPause { get; set; }
+
+    public int Pauses { get; private set; }
+
+    public TimeSpan Now => TimeSpan.FromTicks(Interlocked.Read(ref _ticks));
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        Interlocked.Add(ref _ticks, dueTime.Ticks);
+        Pauses++;
+        OnPause?.Invoke(Now);
+        ThreadPool.QueueUserWorkItem(_ => callback(state));
+        return new Over();
+    }
+
+    private sealed class Over : ITimer
+    {
+        public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+        public void Dispose() { }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
+
 public static class Make
 {
     public static CatalogEntry Entry(string name, string projectDir, params int[] ports) => new() {

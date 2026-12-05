@@ -33,8 +33,15 @@ public sealed record RunState
     /// </summary>
     public string? Phase { get; init; }
 
-    /// <summary>When <see cref="Phase"/> last changed.</summary>
+    /// <summary>When <see cref="Phase"/> last changed, or a rebuild began.</summary>
     public DateTimeOffset? PhaseAt { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch, when the last rebuild began: the time of the log's last rebuild mark, and so the time of the
+    /// last change watch has taken in. Null before the first rebuild, and in a record from a supervisor that did not
+    /// keep it.
+    /// </summary>
+    public DateTimeOffset? RebuildAt { get; init; }
 
     /// <summary>
     /// Under dotnet watch: the last change did not build, and the app goes on running the code from before it. Cleared

@@ -42,14 +42,16 @@ orihosts up <group> --json --healthy               # a host or group from orihos
 
 ## After you edit code
 
-Under watch, `dotnet watch` rebuilds when a file is saved. Right after the save it may not have seen the change
-yet, and a wait would report the host as it was. So wait for the rebuild mark of the save, then for the host:
+Under watch, `dotnet watch` rebuilds or hot-reloads when a file is saved. Save, then wait at once: `wait` holds
+until watch has taken in every file saved since its last build, so `ready` means the host runs your change.
 
 ```shell
-orihosts logs <name> --since 15s --until-match "^orihosts: rebuild" --for 30   # 0: seen; 4: no rebuild
 orihosts wait <name> --healthy --json      # outcomes as for start, plus ready (0) and not-running (1)
-orihosts logs <name> --since rebuild       # what the last rebuild printed
+orihosts logs <name> --since rebuild       # when needed: what the last rebuild printed
 ```
+
+When watch does not react to a saved file within a few seconds, `wait` ends as things are and names the file
+in `unseenChange`, with a `hint`: the host may run the code from before it. Save it again, or restart the host.
 
 Without watch, the host runs the old code until you restart it, with the same profile:
 `orihosts restart <name> --json --healthy`.
