@@ -26,14 +26,15 @@ jobs:
         shell: bash
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
+      # Debug, as a contributor builds it: the end-to-end test starts a sample app with 'dotnet run --no-build'.
       - name: Build
-        run: dotnet build -c Release -p:Version=${{ steps.version.outputs.version }}
+        run: dotnet build
 
       - name: Test
-        run: dotnet test -c Release --no-build -p:Version=${{ steps.version.outputs.version }}
+        run: dotnet test --no-build
 
       - name: Pack
-        run: dotnet pack src/OriHosts -c Release --no-build -o artifacts -p:Version=${{ steps.version.outputs.version }}
+        run: dotnet pack src/OriHosts -c Release -o artifacts -p:Version=${{ steps.version.outputs.version }}
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
