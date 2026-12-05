@@ -257,7 +257,13 @@ public class DoctorTests
     {
         var failing = new FakeCommandRunner { Answer = _ => new CommandResult(8, "", "") };
         Assert.Equal(Severity.Problem, Assert.Single(Run<DevCertCheck>(Context(runner: failing))).Severity);
-        Assert.Equal("dotnet dev-certs https --check --trust", Assert.Single(failing.Calls));
+        Assert.EndsWith(" dev-certs https --check --trust", Assert.Single(failing.Calls));
+
+        // dotnet that did not start or finish says nothing about the certificate: a warning, not a problem.
+        var absent = new FakeCommandRunner { Answer = _ => new CommandResult(-1, "", "dotnet could not be started.") };
+        Finding unchecked_ = Assert.Single(Run<DevCertCheck>(Context(runner: absent)));
+        Assert.Equal(Severity.Warning, unchecked_.Severity);
+        Assert.Contains("could not be checked", unchecked_.Message);
         Assert.Equal(Severity.Ok, Assert.Single(Run<DevCertCheck>(Context())).Severity);
 
         var processes = new FakeProcessInspector();

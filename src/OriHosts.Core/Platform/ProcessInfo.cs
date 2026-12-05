@@ -54,5 +54,11 @@ public interface IProcessKiller
     /// <summary>Ends the process and everything it started. True when the process is gone afterwards.</summary>
     bool KillTree(int pid, TimeSpan wait);
 
+    /// <summary>
+    /// The same, but only when the process is still the one that started at <paramref name="started"/>: a pid is
+    /// given to another process once its owner ends, and that one must not be ended in its place.
+    /// </summary>
+    bool KillTree(int pid, TimeSpan wait, DateTime? started) => KillTree(pid, wait);
+
     bool IsRunning(int pid);
 }

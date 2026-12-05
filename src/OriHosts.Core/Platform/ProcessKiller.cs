@@ -23,10 +23,16 @@ public sealed class ProcessKiller : IProcessKiller
         }
     }
 
-    public bool KillTree(int pid, TimeSpan wait)
+    public bool KillTree(int pid, TimeSpan wait) => KillTree(pid, wait, null);
+
+    public bool KillTree(int pid, TimeSpan wait, DateTime? started)
     {
         try {
             using var process = Process.GetProcessById(pid);
+            if (started is { } expected && (process.StartTime - expected).Duration() > TimeSpan.FromSeconds(2)) {
+                return true;   // the process that was meant has ended; this pid now belongs to another
+            }
+
             process.Kill(entireProcessTree: true);
             process.WaitForExit(wait);
         }

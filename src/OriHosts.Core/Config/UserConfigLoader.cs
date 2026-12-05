@@ -54,12 +54,44 @@ public static class UserConfigLoader
             throw new ConfigException($"{source}: the file is empty.");
         }
 
+        FillIn(config);
         IReadOnlyList<string> problems = Validate(config);
         if (problems.Count > 0) {
             throw new ConfigException($"{source}: {string.Join(" ", problems)}");
         }
 
         return config;
+    }
+
+    /// <summary>A key given as null reads as the key left out: its default, never a null to trip over.</summary>
+    private static void FillIn(UserConfig config)
+    {
+        config.Roots = config.Roots ?? [];
+        config.SkipDirs = config.SkipDirs ?? [];
+        config.Ignore = config.Ignore ?? [];
+        config.Ports = config.Ports ?? new PortsConfig();
+        config.Health = config.Health ?? new HealthConfig();
+        config.Start = config.Start ?? new StartConfig();
+        config.Stop = config.Stop ?? new StopConfig();
+        config.Doctor = config.Doctor ?? new DoctorConfig();
+        config.Dashboard = config.Dashboard ?? new DashboardConfig();
+        config.Protected = [.. (config.Protected ?? []).Select(p => p ?? new ProtectedHostConfig())];
+        config.Instances = [.. (config.Instances ?? []).Select(i => i ?? new InstanceConfig())];
+        foreach (ProtectedHostConfig guard in config.Protected) {
+            guard.Name = guard.Name ?? "";
+            guard.Ports = guard.Ports ?? [];
+            guard.Urls = guard.Urls ?? [];
+            guard.Guards = [.. (guard.Guards ?? []).Select(g => g ?? new GuardConfig())];
+            if (guard.Start is { } start) {
+                start.Exe = start.Exe ?? "";
+                start.Env = start.Env ?? [];
+            }
+        }
+
+        foreach (InstanceConfig instance in config.Instances) {
+            instance.Name = instance.Name ?? "";
+            instance.Ports = instance.Ports ?? [];
+        }
     }
 
     public static IReadOnlyList<string> Validate(UserConfig config)
@@ -80,6 +112,10 @@ public static class UserConfigLoader
             catch (ArgumentException e) {
                 problems.Add($"ignore pattern '{pattern}' is not a valid regular expression: {e.Message}");
             }
+        }
+
+        if (config.Health.TimeoutMs < 1) {
+            problems.Add("health.timeoutMs must be more than 0.");
         }
 
         if (config.Ports.BlockSize < 1 || config.Ports.From < 1 || config.Ports.From > 65535) {

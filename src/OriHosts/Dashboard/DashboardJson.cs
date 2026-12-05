@@ -81,7 +81,10 @@ public sealed record ErrorJson(string Error);
 
 public sealed record StartRequest(string? Name, string? Profile, bool? Watch, bool Force);
 
-public sealed record StopRequest(bool Now, bool Force);
+/// <param name="Now">End it at once.</param>
+/// <param name="Force">Act on a protected host (needs dashboard.allowForce).</param>
+/// <param name="Name">The host the page showed for this pid; when the pid is now another host, nothing is done.</param>
+public sealed record StopRequest(bool Now, bool Force, string? Name = null);
 
 public sealed record StopAllRequest(bool Force);
 

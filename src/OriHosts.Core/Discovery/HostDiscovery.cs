@@ -55,6 +55,11 @@ public sealed partial class HostDiscovery
                 continue;
             }
 
+            // Another copy of the tool (a dashboard from another build or install) is not a host either.
+            if (string.Equals(Path.GetFileNameWithoutExtension(app), "orihosts", StringComparison.OrdinalIgnoreCase)) {
+                continue;
+            }
+
             var ports = listeners[process.Pid].ToList();
             ProtectedHostConfig? guard = FindProtected(config, app, ports);
             bool underRoot = roots.Any(r => PathUtil.IsUnder(app, r));

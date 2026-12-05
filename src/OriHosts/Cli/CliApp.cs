@@ -21,14 +21,34 @@ public static class CliApp
             }
         }
 
+        // In a real run warnings and errors go to the error stream; a caller that passes a console gets them there.
+        IAnsiConsole? errors = null;
+        if (console is null) {
+            errors = AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error) });
+            if (Console.IsErrorRedirected) {
+                errors.Profile.Width = 1000;
+            }
+        }
+
         using var context = new CliContext(
             factory ?? (() => HostWorkspace.Create()),
             console ?? AnsiConsole.Console,
-            output ?? Console.Out);
+            output ?? Console.Out,
+            errors);
 
         RootCommand root = Build(context);
         int routed = await context.RunAsync(() => Task.FromResult(Route(args, root, context, out args)));
-        return routed != ExitCodes.Ok ? routed : await root.Parse(args).InvokeAsync();
+        if (routed != ExitCodes.Ok) {
+            return routed;
+        }
+
+        // A command line that does not parse is a usage error (2), whatever the parser's own exit code is.
+        // The supervisor outlives the Ctrl+C it sends its host, for as long as stop.graceSec says: the parser's own
+        // two-second limit on a cancelled command must not end it first.
+        ParseResult parsed = root.Parse(args);
+        bool supervisor = args.Length > 0 && args[0] == Lifecycle.HostLifecycle.SupervisorCommandName;
+        int code = await parsed.InvokeAsync(supervisor ? new InvocationConfiguration { ProcessTerminationTimeout = null } : null);
+        return parsed.Errors.Count > 0 ? ExitCodes.Usage : code;
     }
 
     public static RootCommand Build(CliContext context)
@@ -45,6 +65,13 @@ public static class CliApp
         foreach (Argument? argument in root.Subcommands.SelectMany(c => c.Arguments).Where(a => a.Name == "name")) {
             argument.CompletionSources.Add(_ => context.NamesForCompletion());
             argument.HelpName = "name";   // or help would list every name in place of the word
+
+            // A mistyped option must not be taken for a host's name and answered with "no host matches".
+            argument.Validators.Add(result => {
+                if (result.Tokens.FirstOrDefault(t => t.Value.StartsWith("--", StringComparison.Ordinal)) is { } token) {
+                    result.AddError($"Unrecognized option '{token.Value}'.");
+                }
+            });
         }
 
         var help = new Command("help", "Show the commands.");

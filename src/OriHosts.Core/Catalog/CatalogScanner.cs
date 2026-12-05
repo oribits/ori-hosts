@@ -27,7 +27,7 @@ public static class CatalogScanner
                 return true;
             });
 
-        return new CatalogSnapshot(DateTimeOffset.Now, Name(entries, config.Roots)) { RepoFiles = repoFiles };
+        return new CatalogSnapshot(DateTimeOffset.Now, Name(entries, config.Roots)) { RepoFiles = repoFiles, Roots = [.. config.Roots] };
     }
 
     /// <summary>

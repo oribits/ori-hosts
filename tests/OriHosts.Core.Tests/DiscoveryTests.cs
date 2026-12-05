@@ -232,4 +232,12 @@ public class DiscoveryTests
 
         Assert.Empty(_discovery.Discover(input, all: true));
     }
+
+    [Fact]
+    public void Another_copy_of_the_tool_is_not_a_host_either()
+    {
+        Process(111, @"C:\Tools\other\orihosts.exe", ports: [7391]);
+
+        Assert.Empty(_discovery.Discover(new DiscoveryInput(_config, _processes, _listeners, _catalog, _started), all: true));
+    }
 }

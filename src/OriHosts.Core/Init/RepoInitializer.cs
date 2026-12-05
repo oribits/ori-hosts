@@ -95,6 +95,12 @@ public sealed partial class RepoInitializer
                 $"{solution} lists no project.");
         }
 
+        // orihosts.json names only projects inside its own folder; one the solution reaches outside it is left out.
+        foreach (string outside in projects.Where(p => !PathUtil.IsUnder(p, directory)).ToList()) {
+            notes.Add($"{Relative(directory, outside)} is outside {directory}, so it was left out.");
+            projects.Remove(outside);
+        }
+
         var candidates = new List<Candidate>();
         int libraries = 0, tests = 0;
         var evaluated = new (string File, CommandResult Result)[projects.Count];

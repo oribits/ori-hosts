@@ -195,6 +195,10 @@ public static partial class ReadCommands
         var command = new Command("newport", "The next free block of ports for a new project.") { from, count, Json };
         command.Aliases.Add("free");
         command.SetAction((parse, _) => context.RunAsync(() => {
+            if (parse.GetValue(count) < 1) {
+                throw new UsageException("--count must be 1 or more.");
+            }
+
             HostWorkspace workspace = context.Workspace;
             IReadOnlyList<PortBlock> blocks = PortAllocator.FindFree(
                 workspace.Config,
@@ -204,7 +208,7 @@ public static partial class ReadCommands
                 parse.GetValue(count));
             if (parse.GetValue(Json)) {
                 JsonOutput.Write(context.Output, blocks);
-                return Task.FromResult(ExitCodes.Ok);
+                return Task.FromResult(blocks.Count > 0 ? ExitCodes.Ok : ExitCodes.Failed);
             }
 
             foreach (PortBlock block in blocks) {
@@ -231,6 +235,9 @@ public static partial class ReadCommands
             if (!UrlPorts.IsLoopback(url)) {
                 throw new CliException($"{url} is not an address on this machine.", ExitCodes.Refused);
             }
+
+            // As localhost: a wildcard address such as http://*:5000 is nothing a browser can open.
+            url = UrlPorts.ToLocalUri(url)!.ToString();
 
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
             context.Console.MarkupLineInterpolated($"Opened {url}");

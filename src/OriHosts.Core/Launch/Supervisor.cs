@@ -226,13 +226,25 @@ public sealed class Supervisor
 
         private StreamWriter Append(StreamWriter writer, string path, string line)
         {
-            if (writer.BaseStream.Length > _maxBytes) {
-                writer.Dispose();
-                File.Move(path, LogNames.Previous(path), overwrite: true);
-                writer = Open(path);
+            try {
+                if (writer.BaseStream.Length > _maxBytes) {
+                    writer.Dispose();
+                    try {
+                        File.Move(path, LogNames.Previous(path), overwrite: true);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                        // A reader holds the log: keep appending to it and try again later.
+                    }
+
+                    writer = Open(path);
+                }
+
+                writer.WriteLine(line);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException) {
+                // A line that cannot be written is lost; the host it came from is not.
             }
 
-            writer.WriteLine(line);
             return writer;
         }
 

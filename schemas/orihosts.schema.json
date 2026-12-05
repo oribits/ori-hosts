@@ -164,6 +164,13 @@
                       "null"
                     ]
                   },
+                  "server": {
+                    "description": "The server that database must be on, as 'dotnet ef dbcontext info' reports its data source. Without it only the database's name is checked.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "requireFile": {
                     "description": "A file that must already exist, such as the database's .mdf: orihosts never lets an update create a database by accident.",
                     "type": [

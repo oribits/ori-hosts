@@ -36,7 +36,8 @@ public static partial class Redactor
 
     // NAME_SECRET=value, MyApp__ApiKey=value, and the like.
     [GeneratedRegex(
-        """(?ix) (?<key> \b [\w.:-]* (?:secret|token|password|passwd|apikey|api_key|accesskey|access_key|private_key) [\w.:-]* ) """ +
+        """(?ix) (?<key> \b [\w.:-]* """ +
+        """(?:secret|token|password|passwd|apikey|api_key|accesskey|access_key|private_key|credential) [\w.:-]* ) """ +
         """= (?<value> "[^"]*" | '[^']*' | [^;\s"']+ )""")]
     private static partial Regex NamedPair();
 
@@ -44,8 +45,15 @@ public static partial class Redactor
     [GeneratedRegex(@"(?i)(?<scheme>\b[a-z][a-z0-9+.-]*://)(?<user>[^/\s:@]+):(?<password>[^/\s@]+)@")]
     private static partial Regex UrlUserInfo();
 
-    [GeneratedRegex(@"(?i)\b(?<kind>bearer|basic)\s+(?<value>[A-Za-z0-9._~+/=-]{12,})")]
+    [GeneratedRegex(@"(?i)\b(?<kind>bearer|basic)\s+(?<value>[A-Za-z0-9._~+/=-]{8,})")]
     private static partial Regex AuthorizationValue();
+
+    // "password": "value" and the like, as JSON and structured logs write them.
+    [GeneratedRegex(
+        """(?ix) (?<key> "[^"]* """ +
+        """(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|connection[-_]?string|credential) [^"]* " ) """ +
+        """(?<sep> \s* : \s* ) " (?<value> (?: [^"\\] | \\. )* ) " """)]
+    private static partial Regex JsonPair();
 
     // Three base64url parts joined by dots, starting the way every JSON web token does.
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")]
@@ -60,6 +68,7 @@ public static partial class Redactor
         string result = UrlUserInfo().Replace(text, m => $"{m.Groups["scheme"].Value}{m.Groups["user"].Value}:{Mask}@");
         result = JsonWebToken().Replace(result, Mask);
         result = AuthorizationValue().Replace(result, m => $"{m.Groups["kind"].Value} {Mask}");
+        result = JsonPair().Replace(result, m => $"{m.Groups["key"].Value}{m.Groups["sep"].Value}\"{Mask}\"");
         result = SecretOption().Replace(result, m => $"{m.Groups["key"].Value}{m.Groups["sep"].Value}{Mask}");
         result = ConnectionPair().Replace(result, m => $"{m.Groups["key"].Value}={Mask}");
         result = NamedPair().Replace(result, m => $"{m.Groups["key"].Value}={Mask}");

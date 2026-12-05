@@ -2,6 +2,7 @@ using OriHosts.Cli;
 using OriHosts.Config;
 using OriHosts.Core.Tests;
 using OriHosts.Platform;
+using OriHosts.State;
 using Spectre.Console;
 
 namespace OriHosts.IntegrationTests;
@@ -101,6 +102,112 @@ public sealed class CliTests : IDisposable
 
         Assert.Empty(_killer.Killed);
         Assert.Contains("shop-prod (pid 50) is protected: add --force to stop it anyway. Hands off.", _screen.ToString());
+    }
+
+    private void ProtectWithTenantGuard(string? server = null)
+    {
+        _temp.Write(Path.Combine("prod", "Shop.Web.exe"), "");
+        var config = new UserConfig { Roots = [_temp.PathTo("code")] };
+        config.Protected.Add(new ProtectedHostConfig {
+            Name = "shop-prod",
+            Path = _temp.PathTo("prod"),
+            Start = new ProtectedStartConfig { Exe = "Shop.Web.exe" },
+            Guards = [new GuardConfig { Type = UserConfigLoader.OrchardTenantsGuard, Database = "ShopCopy", Server = server }],
+        });
+        UserConfigLoader.Save(config, _paths.UserConfigFile);
+    }
+
+    private void Tenant(string name, string? settings)
+    {
+        _temp.CreateFolder(Path.Combine("prod", "App_Data", "Sites", name));
+        if (settings is not null) {
+            _temp.Write(Path.Combine("prod", "App_Data", "Sites", name, "appsettings.json"), settings);
+        }
+    }
+
+    [Fact]
+    public async Task The_tenant_guard_passes_only_when_every_tenant_is_read_and_is_on_the_named_database()
+    {
+        ProtectWithTenantGuard();
+        Tenant("Default", """{ "ConnectionString": "Server=.;Database=ShopCopy;Trusted_Connection=True" }""");
+        Assert.Equal(ExitCodes.Ok, await RunAsync("start", "shop-prod", "--force", "--dry-run"));
+
+        // Settings that cannot be read, or are not there, are a tenant on a database nobody can name: refused.
+        Tenant("Broken", """{ "ConnectionString": "Server=.;Database=ShopProd" """);
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", "shop-prod", "--force", "--dry-run"));
+        Assert.Contains("the settings of Broken are missing or cannot be read", _screen.ToString());
+
+        Directory.Delete(_temp.PathTo("prod", "App_Data", "Sites", "Broken"), recursive: true);
+        Tenant("Empty", null);
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", "shop-prod", "--force", "--dry-run"));
+
+        Directory.Delete(_temp.PathTo("prod", "App_Data", "Sites", "Empty"), recursive: true);
+        Tenant("Other", """{ "ConnectionString": "Server=.;Database=ShopProd" }""");
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", "shop-prod", "--force", "--dry-run"));
+        Assert.Contains("they are on ShopCopy, ShopProd", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task The_tenant_guard_checks_the_server_too_when_it_names_one()
+    {
+        ProtectWithTenantGuard(server: @"(localdb)\MSSQLLocalDB");
+        Tenant("Default", """{ "ConnectionString": "Server=(LocalDb)\\MSSQLLocalDB;Database=ShopCopy;Trusted_Connection=True" }""");
+        Assert.Equal(ExitCodes.Ok, await RunAsync("start", "shop-prod", "--force", "--dry-run"));
+
+        // The same database name on another server is another database.
+        Tenant("Other", """{ "ConnectionString": "Data Source=db.example.test;Initial Catalog=ShopCopy" }""");
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", "shop-prod", "--force", "--dry-run"));
+        Assert.Contains(@"must be on server (localdb)\MSSQLLocalDB", _screen.ToString());
+        Assert.Contains("db.example.test", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_host_that_orihosts_already_started_is_not_started_a_second_time()
+    {
+        new RunStateStore(_paths.StateDir).Save(new RunState {
+            Id = RunStateStore.IdFor("shop"),
+            Name = "shop",
+            WorkingDirectory = _temp.PathTo("code"),
+            Log = "shop.log",
+            ErrorLog = "shop.err.log",
+            SupervisorPid = 77,
+        });
+        _killer.Running.Add(77);   // still building: no app to see yet
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", "shop", "--dry-run"));
+        Assert.Contains("already started by orihosts", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Newport_wants_at_least_one_block()
+    {
+        Assert.Equal(ExitCodes.Usage, await RunAsync("newport", "--count", "0"));
+    }
+
+    [Fact]
+    public async Task Part_of_a_protected_host_s_name_never_picks_it()
+    {
+        ProtectWithTenantGuard();
+        Tenant("Default", """{ "ConnectionString": "Server=.;Database=ShopCopy" }""");
+
+        // "prod" is no host: it must not be read as shop-prod, least of all with --force.
+        Assert.Equal(ExitCodes.Failed, await RunAsync("start", "prod", "--force", "--dry-run"));
+        Assert.DoesNotContain("Would start", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_command_line_that_does_not_parse_is_a_usage_error()
+    {
+        Assert.Equal(ExitCodes.Usage, await RunAsync("list", "--bogus"));
+        Assert.Equal(ExitCodes.Usage, await RunAsync("port", "not-a-number"));
+        Assert.Equal(ExitCodes.Usage, await RunAsync("start"));
+    }
+
+    [Fact]
+    public async Task Clean_of_a_folder_that_is_not_there_says_so()
+    {
+        Assert.Equal(ExitCodes.Failed, await RunAsync("clean", _temp.PathTo("nowhere"), "--dry-run"));
+        Assert.Contains("is not a folder", _screen.ToString());
     }
 
     [Fact]

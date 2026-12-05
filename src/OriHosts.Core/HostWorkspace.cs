@@ -172,6 +172,15 @@ public sealed class HostWorkspace : IDisposable
     /// </summary>
     public CatalogEntry ResolveEntry(string nameOrPath)
     {
+        // A plain word is a name first: a folder that happens to be called the same must not shadow the host.
+        bool plainWord = nameOrPath.IndexOfAny(['/', '\\', ':']) < 0 && nameOrPath is not ("." or "..") && !File.Exists(nameOrPath);
+        if (plainWord && FindEntries(nameOrPath) is { Count: > 0 } named) {
+            return named.Count == 1 ?
+                named[0] :
+                throw new UsageException(
+                    $"'{nameOrPath}' matches several projects: {string.Join(", ", named.Select(f => f.Name))}. Be more specific.");
+        }
+
         if (File.Exists(nameOrPath) || Directory.Exists(nameOrPath)) {
             string file = File.Exists(nameOrPath) ?
                 Path.GetFullPath(nameOrPath) :
@@ -208,15 +217,16 @@ public sealed class HostWorkspace : IDisposable
     }
 
     /// <summary>
-    /// A protected host named, unless the name is exactly a catalog project's ("shop" is not "shop-prod").
+    /// A protected host named in full. Part of a name never picks one ("shop" is not "shop-prod", "web" is not
+    /// "web-copy"), and a catalog project or a host of this repository with that very name comes first.
     /// </summary>
     public ProtectedHostConfig? FindProtectedByName(string name)
     {
-        if (Entries.Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase))) {
+        if (ByShortName(name) is not null || Entries.Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase))) {
             return null;
         }
 
-        return NameMatcher.Select(Config.Protected, name, p => p.Name) is [var guard, ..] ? guard : null;
+        return Config.Protected.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
     }
 
     public void Dispose() => _ownedProbe.Dispose();

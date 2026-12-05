@@ -60,14 +60,11 @@ public static partial class ProjectReader
             foreach (JsonProperty profile in profiles.EnumerateObject()) {
                 JsonElement value = profile.Value;
                 if (value.ValueKind != JsonValueKind.Object ||
-                    !value.TryGetProperty("commandName", out JsonElement command) ||
-                    command.GetString() != "Project") {
+                    Text(value, "commandName") != "Project") {
                     continue;
                 }
 
-                IReadOnlyList<string> urls = value.TryGetProperty("applicationUrl", out JsonElement url) ?
-                    UrlPorts.Split(url.GetString()) :
-                    [];
+                IReadOnlyList<string> urls = UrlPorts.Split(Text(value, "applicationUrl"));
                 string? environment = null;
                 if (value.TryGetProperty("environmentVariables", out JsonElement variables) &&
                     variables.ValueKind == JsonValueKind.Object) {

@@ -84,6 +84,11 @@ public sealed class HostLifecycle
     /// </summary>
     public StartPreparation Prepare(CatalogEntry entry, StartOptions options)
     {
+        if (!File.Exists(entry.ProjectFile)) {
+            throw new HostNotFoundException(
+                $"{entry.Name}: {entry.ProjectFile} is no longer there. 'orihosts scan' brings the catalog up to date.");
+        }
+
         HostSettings? settings = entry.Settings;
         string? profileName = options.LaunchProfile ?? settings?.Profile;
         bool watch = options.Watch ?? settings?.Watch ?? false;
@@ -111,6 +116,11 @@ public sealed class HostLifecycle
                 $"{entry.Name} is inside protected {containing.Name}: add --force to start it anyway. {containing.Note}".TrimEnd());
         }
 
+        // --force lifts the protection, never the guards, whichever name the start was asked by.
+        if (containing is not null) {
+            EnsureGuardsPass(containing);
+        }
+
         EnsurePortsFree(snapshot, wanted);
 
         var arguments = new List<string>(watch ? ["watch", "--non-interactive", "run"] : ["run"]) { "--project", entry.ProjectFile };
@@ -135,6 +145,16 @@ public sealed class HostLifecycle
             Profile = profile?.Name,
             Watch = watch,
         };
+
+        // One run per host: the record and the logs go by the host's name, so a second run (another profile, or
+        // a start typed again while the first still builds) would take them from the first.
+        if (_workspace.States.Get(plan.Id) is { Exited: false } current && _workspace.Killer.IsRunning(current.SupervisorPid)) {
+            throw new HostRefusedException(
+                $"{entry.Name} is already started by orihosts" +
+                $"{(current.Profile is null ? "" : $" with profile {current.Profile}")} and is still building or running. " +
+                $"'orihosts stop {entry.Name}' first, or 'orihosts restart {entry.Name}'.");
+        }
+
         return new StartPreparation(plan, [], containing is not null, expectsPort && wanted.Count > 0);
     }
 
@@ -161,8 +181,30 @@ public sealed class HostLifecycle
             throw new HostRefusedException($"{exe} is missing.");
         }
 
+        EnsureGuardsPass(guard);
+        EnsurePortsFree(snapshot, guard.Ports);
+        LaunchPlan plan = NewPlan(guard.Name, exe, [], guard.Path, guard.Start.Env);
+        return new StartPreparation(plan, [], Protected: true, guard.Ports.Count > 0);
+    }
+
+    /// <summary>
+    /// Checks a protected host's guards. --force does not lift them, and what cannot be read counts as a failure:
+    /// a tenant whose settings are missing or unreadable is on a database nobody can name.
+    /// </summary>
+    private static void EnsureGuardsPass(ProtectedHostConfig guard)
+    {
+        if (string.IsNullOrWhiteSpace(guard.Path)) {
+            return;
+        }
+
         foreach (GuardConfig? check in guard.Guards.Where(g => g.Type == UserConfigLoader.OrchardTenantsGuard)) {
-            IReadOnlyList<DatabaseInfo> tenants = OrchardTenantReader.Read(guard.Path);
+            IReadOnlyList<DatabaseInfo> tenants = OrchardTenantReader.Read(guard.Path, out IReadOnlyList<string> unreadable);
+            if (unreadable.Count > 0) {
+                throw new HostRefusedException(
+                    $"Not started: {guard.Name}'s tenants must be on {check.Database}, and the settings of " +
+                    $"{string.Join(", ", unreadable)} are missing or cannot be read (App_Data/Sites/<tenant>/appsettings.json).");
+            }
+
             if (tenants.Count == 0 || tenants.Any(t => !string.Equals(t.Database, check.Database, StringComparison.OrdinalIgnoreCase))) {
                 string found = tenants.Count > 0 ?
                     string.Join(", ", tenants.Select(t => t.Database).Distinct(StringComparer.OrdinalIgnoreCase)) :
@@ -170,11 +212,16 @@ public sealed class HostLifecycle
                 throw new HostRefusedException(
                     $"Not started: {guard.Name}'s tenants must be on {check.Database}, and they are on {found}.");
             }
-        }
 
-        EnsurePortsFree(snapshot, guard.Ports);
-        LaunchPlan plan = NewPlan(guard.Name, exe, [], guard.Path, guard.Start.Env);
-        return new StartPreparation(plan, [], Protected: true, guard.Ports.Count > 0);
+            if (check.Server is { Length: > 0 } server &&
+                tenants.Any(t => !string.Equals(t.Server, server, StringComparison.OrdinalIgnoreCase))) {
+                string found = string.Join(
+                    ", ",
+                    tenants.Select(t => t.Server ?? "no server named").Distinct(StringComparer.OrdinalIgnoreCase));
+                throw new HostRefusedException(
+                    $"Not started: {guard.Name}'s tenants must be on server {server}, and they are on {found}.");
+            }
+        }
     }
 
     private LaunchPlan NewPlan(
@@ -222,7 +269,7 @@ public sealed class HostLifecycle
             try {
                 File.Move(log, LogNames.Previous(log), overwrite: true);
             }
-            catch (IOException) {
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
                 // Still held by a reader; the new run appends to it.
             }
         }
@@ -230,7 +277,15 @@ public sealed class HostLifecycle
         string planFile = LaunchPlanFile.Write(plan);
         DateTime since = DateTime.Now.AddSeconds(-1);
         bool userEnvironment = !string.Equals(_workspace.Config.Start.Environment, "inherit", StringComparison.OrdinalIgnoreCase);
-        int pid = _spawner.Spawn(_self.File, [.. _self.Arguments, SupervisorCommandName, planFile], plan.WorkingDirectory, userEnvironment);
+        int pid;
+        try {
+            pid = _spawner.Spawn(_self.File, [.. _self.Arguments, SupervisorCommandName, planFile], plan.WorkingDirectory, userEnvironment);
+        }
+        catch {
+            LaunchPlanFile.Delete(planFile);   // no supervisor will take it, and it holds the resolved environment
+            throw;
+        }
+
         return new Launched(plan, pid, since, preparation.ExpectsPort);
     }
 
@@ -316,7 +371,7 @@ public sealed class HostLifecycle
             _workspace.Killer.KillTree(launcher, wait);
         }
 
-        bool gone = _workspace.Killer.KillTree(host.Pid, wait);
+        bool gone = _workspace.Killer.KillTree(host.Pid, wait, host.Started);
         Prune();
         return gone;
     }

@@ -29,7 +29,12 @@ public sealed class CatalogStore
     }
 
     /// <summary>The catalog, scanning first when nothing is cached.</summary>
-    public CatalogSnapshot Get(UserConfig config) => _effective ??= Overlay(_scanned ??= Read() ?? ScanAndSave(config), config.Roots);
+    public CatalogSnapshot Get(UserConfig config) =>
+        _effective ??= Overlay(_scanned ??= Fresh(Read(), config) ?? ScanAndSave(config), config.Roots);
+
+    /// <summary>A cache scanned from other roots than today's (the config was just written or edited) is no cache.</summary>
+    private static CatalogSnapshot? Fresh(CatalogSnapshot? cached, UserConfig config) =>
+        cached is { Roots: { } roots } && !roots.SequenceEqual(config.Roots, PathUtil.Comparer) ? null : cached;
 
     /// <summary>The catalog, or null when nothing was scanned yet. Never scans.</summary>
     public CatalogSnapshot? Peek(UserConfig config) =>
@@ -57,8 +62,16 @@ public sealed class CatalogStore
     private CatalogSnapshot ScanAndSave(UserConfig config)
     {
         CatalogSnapshot snapshot = CatalogScanner.Scan(config);
-        Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-        File.WriteAllText(_file, JsonSerializer.Serialize(snapshot, CatalogJsonContext.Default.CatalogSnapshot));
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
+            string temp = $"{_file}.{Environment.ProcessId}.tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(snapshot, CatalogJsonContext.Default.CatalogSnapshot));
+            File.Move(temp, _file, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            // Another command is writing the same cache: this scan still serves this command.
+        }
+
         return snapshot;
     }
 

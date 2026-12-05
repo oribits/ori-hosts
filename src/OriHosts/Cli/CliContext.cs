@@ -30,11 +30,12 @@ public sealed class CliContext : IDisposable
     private HostWorkspace? _workspace;
     private HostLifecycle? _lifecycle;
 
-    public CliContext(Func<HostWorkspace> factory, IAnsiConsole console, TextWriter output)
+    public CliContext(Func<HostWorkspace> factory, IAnsiConsole console, TextWriter output, IAnsiConsole? errors = null)
     {
         _factory = factory;
         Console = console;
         Output = output;
+        Errors = errors ?? console;
     }
 
     public HostWorkspace Workspace => _workspace ??= _factory();
@@ -70,9 +71,12 @@ public sealed class CliContext : IDisposable
         }
     }
 
-    public void Warn(string message) => Console.MarkupLineInterpolated($"[yellow]warning:[/] {message}");
+    /// <summary>Warnings and errors: the error stream, so that --json output piped to another program stays JSON.</summary>
+    public IAnsiConsole Errors { get; }
 
-    public void Error(string message) => Console.MarkupLineInterpolated($"[red]error:[/] {message}");
+    public void Warn(string message) => Errors.MarkupLineInterpolated($"[yellow]warning:[/] {message}");
+
+    public void Error(string message) => Errors.MarkupLineInterpolated($"[red]error:[/] {message}");
 
     /// <summary>Runs a command body, turning the failures a person can act on into a message and an exit code.</summary>
     public async Task<int> RunAsync(Func<Task<int>> body)
@@ -101,6 +105,16 @@ public sealed class CliContext : IDisposable
             return ExitCodes.Usage;
         }
         catch (PlatformNotSupportedException e) {
+            Error(e.Message);
+            return ExitCodes.Failed;
+        }
+        catch (OperationCanceledException) {
+            // Ctrl+C while waiting. Nothing is undone: a host that was starting keeps starting.
+            Warn("Interrupted. Hosts that were started keep running; 'orihosts list' shows them.");
+            return ExitCodes.Failed;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) {
+            // A file that is locked, missing or not ours, or a program that would not start: say so, without a stack trace.
             Error(e.Message);
             return ExitCodes.Failed;
         }

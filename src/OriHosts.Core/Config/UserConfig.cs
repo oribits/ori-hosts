@@ -152,6 +152,10 @@ public sealed class GuardConfig
 
     [Description("The database name the check expects.")]
     public string? Database { get; set; }
+
+    [Description("The server the database must be on, as the connection string writes it. " +
+        "Without it only the database's name is checked.")]
+    public string? Server { get; set; }
 }
 
 /// <summary>A named copy of a project recognised by the port it listens on.</summary>

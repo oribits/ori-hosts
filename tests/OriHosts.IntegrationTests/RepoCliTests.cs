@@ -263,9 +263,58 @@ public sealed class EfCliTests : IDisposable
         Assert.Equal(ExitCodes.Ok, await RunAsync("ef", "api", "migrations", "add", "AddOrders", "--", "--output-dir", "Migrations"));
 
         string call = Assert.Single(_runner.Calls);
-        Assert.Contains("ef migrations add AddOrders --output-dir Migrations --startup-project", call);
+        Assert.Contains("ef migrations add AddOrders --startup-project", call);
         Assert.Contains(Path.Combine("src", "Shop.Data"), call);
-        Assert.EndsWith("--context ShopDbContext", call);
+
+        // The tool's own options first, what was passed after '--' last.
+        Assert.EndsWith("--context ShopDbContext --output-dir Migrations", call);
+    }
+
+    [Theory]
+    [InlineData("--connection", "Server=.;Database=ShopProd")]
+    [InlineData("--connection=Server=.;Database=ShopProd", null)]
+    [InlineData("--context", "OtherContext")]
+    [InlineData("-c", "OtherContext")]
+    [InlineData("--project", "elsewhere")]
+    [InlineData("--startup-project", "elsewhere")]
+    [InlineData("--", "--environment=Production")]
+    public async Task Update_refuses_an_option_that_would_point_it_at_another_database(string option, string? value)
+    {
+        InfoSays("ShopDev");
+        string[] passed = value is null ? [option] : [option, value];
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync(["ef", "api", "update", "--", .. passed]));
+        Assert.Equal(ExitCodes.Refused, await RunAsync(["ef", "api", "migrations", "remove", "--", .. passed]));
+        Assert.Equal(ExitCodes.Refused, await RunAsync(["ef", "api", "update", "--dry-run", "--", .. passed]));
+
+        Assert.Empty(_runner.Calls);   // neither the question nor the update ran
+        Assert.Contains("Not run:", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Update_checks_the_server_too_when_the_guard_names_one()
+    {
+        string file = Path.Combine(_repo, RepoConfig.FileName);
+        string text = File.ReadAllText(file);
+
+        File.WriteAllText(file, text.Replace("\"database\": \"ShopDev\",", "\"database\": \"ShopDev\", \"server\": \"db.example.test\","));
+        InfoSays("ShopDev");   // the right name, on localhost
+        Assert.Equal(ExitCodes.Refused, await RunAsync("ef", "api", "update"));
+        Assert.Contains("points at server 'localhost'", _screen.ToString());
+        Assert.Single(_runner.Calls);   // the question only
+
+        File.WriteAllText(file, text.Replace("\"database\": \"ShopDev\",", "\"database\": \"ShopDev\", \"server\": \"LOCALHOST\","));
+        Assert.Equal(ExitCodes.Ok, await RunAsync("ef", "api", "update"));
+    }
+
+    [Fact]
+    public async Task Update_still_takes_a_migration_name_and_harmless_options()
+    {
+        InfoSays("ShopDev");
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("ef", "api", "update", "AddOrders", "--", "--verbose"));
+
+        Assert.EndsWith("--context ShopDbContext AddOrders --verbose", _runner.Calls[1]);
     }
 
     [Fact]

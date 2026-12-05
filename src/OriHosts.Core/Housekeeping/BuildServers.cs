@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using OriHosts.Discovery;
+using OriHosts.Lifecycle;
 using OriHosts.Platform;
 using OriHosts.Tools;
 
@@ -12,7 +13,9 @@ public static partial class BuildServers
 {
     public const string MsBuildNode = "MSBuild node";
 
-    [GeneratedRegex(@"MSBuild\.dll.*nodeMode|/nodemode:|-nodemode:", RegexOptions.IgnoreCase)]
+    // The .NET SDK's nodes only (dotnet MSBuild.dll ... nodemode): Visual Studio's MSBuild.exe nodes belong to its own
+    // builds, which this tool cannot see running.
+    [GeneratedRegex(@"MSBuild\.dll.*nodeMode", RegexOptions.IgnoreCase)]
     private static partial Regex MsBuildNodeCommand();
 
     [GeneratedRegex(@"rzc\.dll|Razor.*server", RegexOptions.IgnoreCase)]
@@ -48,7 +51,7 @@ public static partial class BuildServers
     /// <summary>Asks the servers to shut down, then ends any MSBuild node that stayed.</summary>
     public static void Shutdown(ICommandRunner runner, IProcessInspector processes, IProcessKiller killer)
     {
-        runner.Run("dotnet", ["build-server", "shutdown"], timeout: TimeSpan.FromMinutes(1));
+        runner.Run(DotnetLocator.Find(), ["build-server", "shutdown"], timeout: TimeSpan.FromMinutes(1));
         foreach (BuildServer? node in Find(processes.Snapshot()).Where(s => s.Kind == MsBuildNode)) {
             killer.KillTree(node.Pid, TimeSpan.FromSeconds(5));
         }

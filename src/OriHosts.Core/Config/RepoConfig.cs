@@ -94,6 +94,10 @@ public sealed class RepoEfGuard
     [Description("The only database name the update may run against.")]
     public string? Database { get; set; }
 
+    [Description("The server that database must be on, as 'dotnet ef dbcontext info' reports its data source. " +
+        "Without it only the database's name is checked.")]
+    public string? Server { get; set; }
+
     [Description("A file that must already exist, such as the database's .mdf: " +
         "orihosts never lets an update create a database by accident.")]
     public string? RequireFile { get; set; }

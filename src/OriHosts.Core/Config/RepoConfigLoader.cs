@@ -9,6 +9,8 @@ public static partial class RepoConfigLoader
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
     private static partial Regex ValidKey();
 
+    public const int MaxHealthTimeoutMs = 60_000;
+
     public static RepoConfig Load(string file) => Parse(File.ReadAllText(file), file);
 
     public static RepoConfig Parse(string json, string source)
@@ -29,6 +31,7 @@ public static partial class RepoConfigLoader
             throw new ConfigException($"{source}: the file is empty.");
         }
 
+        FillIn(config);
         IReadOnlyList<string> problems = Validate(config);
         if (problems.Count > 0) {
             throw new ConfigException($"{source}: {string.Join(" ", problems)}");
@@ -36,6 +39,29 @@ public static partial class RepoConfigLoader
 
         return config;
     }
+
+    /// <summary>A key given as null reads as the key left out: an empty list or object, never a null to trip over.</summary>
+    private static void FillIn(RepoConfig config)
+    {
+        config.Hosts = OrEmpty(config.Hosts);
+        config.Groups = OrEmpty(config.Groups);
+        foreach (string key in config.Hosts.Keys.ToList()) {
+            RepoHost host = config.Hosts[key] ??= new RepoHost();
+            host.Project ??= "";
+            host.Env = OrEmpty(host.Env);
+            host.DependsOn = host.DependsOn ?? [];
+        }
+
+        foreach (string group in config.Groups.Keys.ToList()) {
+            config.Groups[group] ??= [];
+        }
+
+        if (config.Defaults is { } defaults) {
+            defaults.Env = OrEmpty(defaults.Env);
+        }
+    }
+
+    private static Dictionary<string, T> OrEmpty<T>(Dictionary<string, T>? map) => map ?? [];
 
     /// <summary>Settings a cloned repository must never be able to set for the machine.</summary>
     private static readonly string[] MachineKeys =
@@ -106,8 +132,9 @@ public static partial class RepoConfigLoader
             problems.Add($"{owner}: health.path must be a path on the host itself, starting with '/'.");
         }
 
-        if (health.TimeoutMs is <= 0) {
-            problems.Add($"{owner}: health.timeoutMs must be more than 0.");
+        // Every list waits this long for a host that does not answer, so a repository may not ask for more than a minute.
+        if (health.TimeoutMs is <= 0 or > MaxHealthTimeoutMs) {
+            problems.Add($"{owner}: health.timeoutMs must be between 1 and {MaxHealthTimeoutMs}.");
         }
     }
 

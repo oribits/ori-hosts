@@ -198,6 +198,13 @@
                     "string",
                     "null"
                   ]
+                },
+                "server": {
+                  "description": "The server the database must be on, as the connection string writes it. Without it only the database's name is checked.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "additionalProperties": false

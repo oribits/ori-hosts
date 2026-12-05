@@ -1,3 +1,4 @@
+using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
 using OriHosts.Io;
@@ -49,7 +50,8 @@ public static class BuildOutputCleaner
         walker.Walk(
             [root],
             dir => {
-                if (!Directory.EnumerateFiles(dir, "*.*proj").Any()) {
+                // Only beside a .NET project file: a bin folder next to another kind of project can hold source.
+                if (ProjectReader.ProjectFilesIn(dir).Count == 0) {
                     return true;
                 }
 

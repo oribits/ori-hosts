@@ -2,6 +2,7 @@ using OriHosts.Config;
 using OriHosts.Discovery;
 using OriHosts.Housekeeping;
 using OriHosts.Io;
+using OriHosts.Lifecycle;
 using OriHosts.Platform;
 using OriHosts.Security;
 using OriHosts.Tools;
@@ -206,9 +207,18 @@ internal sealed class DevCertCheck : ICheck
     public IEnumerable<Finding> Run(DoctorContext context)
     {
         CommandResult result = context.Runner.Run(
-            "dotnet",
+            DotnetLocator.Find(),
             ["dev-certs", "https", "--check", "--trust"],
             timeout: TimeSpan.FromSeconds(30));
+        if (result.ExitCode == -1) {
+            // Not an answer about the certificate: dotnet did not start, or did not finish in time.
+            yield return new Finding(
+                Section.Tooling,
+                Severity.Warning,
+                $"The HTTPS developer certificate could not be checked: {result.Error} Is the .NET SDK on the PATH?");
+            yield break;
+        }
+
         yield return result.Succeeded ?
             new Finding(Section.Tooling, Severity.Ok, "The HTTPS developer certificate is valid and trusted.") :
             new Finding(

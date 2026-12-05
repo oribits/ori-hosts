@@ -70,7 +70,17 @@ public sealed partial class RunStateStore
         string file = FileFor(state.Id);
         string temp = file + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(state, StateJsonContext.Default.RunState));
-        File.Move(temp, file, overwrite: true);
+
+        // A reader (another command, the dashboard) may hold the file for a moment.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                File.Move(temp, file, overwrite: true);
+                return;
+            }
+            catch (Exception e) when (attempt < 5 && e is IOException or UnauthorizedAccessException) {
+                Thread.Sleep(40 * attempt);
+            }
+        }
     }
 
     public void Delete(string id)

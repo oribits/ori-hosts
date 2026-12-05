@@ -34,7 +34,7 @@ public static class LifecycleCommands
         var plan = new Argument<string>("plan");
         var command = new Command(HostLifecycle.SupervisorCommandName) { plan };
         command.Hidden = true;
-        command.SetAction((parse, _) => new Supervisor(LaunchPlanFile.Read(parse.GetValue(plan)!)).RunAsync());
+        command.SetAction((parse, _) => new Supervisor(LaunchPlanFile.Take(parse.GetValue(plan)!)).RunAsync());
         return command;
     }
 
@@ -130,7 +130,8 @@ public static class LifecycleCommands
                 console.MarkupLineInterpolated(
                     $"[green]{plan.Name} is up at {host.Url} ({host.Health?.Code}) after {Render.Span(result.Elapsed)}.[/]");
                 if (options.Open && UrlPorts.IsLoopback(host.Url)) {
-                    Process.Start(new ProcessStartInfo(host.Url!) { UseShellExecute = true })?.Dispose();
+                    // As localhost: a wildcard address such as http://*:5000 is nothing a browser can open.
+                    Process.Start(new ProcessStartInfo(UrlPorts.ToLocalUri(host.Url)!.ToString()) { UseShellExecute = true })?.Dispose();
                 }
 
                 return ExitCodes.Ok;
@@ -182,15 +183,19 @@ public static class LifecycleCommands
                 wanted = null;
             }
 
+            // A pid or a port names one process exactly, wherever it runs from; a name stays within the roots unless --all.
             bool everything = parse.GetValue(all);
-            IReadOnlyList<RunningHost> hosts =
-                await context.Workspace.RunningAsync(all: everything, health: false, cancellation: cancellation);
+            IReadOnlyList<RunningHost> hosts = await context.Workspace.RunningAsync(
+                all: everything || pid is not null || onPort is not null,
+                health: false,
+                cancellation: cancellation);
             IReadOnlyList<RunningHost> found = pid is not null ? [.. hosts.Where(h => h.Pid == pid)] :
                 onPort is not null ? [.. hosts.Where(h => h.Ports.Contains(onPort.Value))] :
                 context.Workspace.SelectRunning(hosts, wanted!);
             if (found.Count == 0) {
                 context.Warn(
-                    $"No running host matches {(pid is not null ? $"pid {pid}" : onPort is not null ? $"port {onPort}" : $"'{wanted}'")}.");
+                    $"No running host matches {(pid is not null ? $"pid {pid}" : onPort is not null ? $"port {onPort}" : $"'{wanted}'")}." +
+                    (pid is null && onPort is null && !everything ? " --all also looks beyond the roots." : ""));
                 return ExitCodes.Ok;
             }
 
@@ -219,7 +224,7 @@ public static class LifecycleCommands
         foreach (RunningHost host in hosts) {
             if (host.Protected && !force) {
                 context.Warn($"{host.Name} (pid {host.Pid}) is protected: add --force to stop it anyway. {host.Guard!.Note}".TrimEnd());
-                exit = ExitCodes.Refused;
+                exit = Math.Max(exit, ExitCodes.Refused);
                 continue;
             }
 
@@ -233,7 +238,7 @@ public static class LifecycleCommands
             }
             else {
                 context.Warn($"{what} is still running.");
-                exit = ExitCodes.Failed;
+                exit = Math.Max(exit, ExitCodes.Failed);
             }
         }
 

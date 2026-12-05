@@ -71,6 +71,9 @@ public sealed record CatalogSnapshot(DateTimeOffset ScannedAt, IReadOnlyList<Cat
     /// <summary>The orihosts.json files the scan found.</summary>
     public IReadOnlyList<string> RepoFiles { get; init; } = [];
 
+    /// <summary>The roots that were scanned; null in a cache written before this was recorded.</summary>
+    public IReadOnlyList<string>? Roots { get; init; }
+
     [JsonIgnore]
     public IReadOnlyList<RepoView> Repos { get; init; } = [];
 }

@@ -32,7 +32,8 @@ public static class DashboardCommands
             catch (IOException e) {
                 throw new CliException(
                     $"Port {chosen} cannot be used ({e.Message}). " +
-                    $"'orihosts port {chosen}' says who holds it; --port picks another.");
+                    $"'orihosts port {chosen}' says who holds it; --port picks another.",
+                    ExitCodes.Refused);
             }
 
             context.Console.MarkupLineInterpolated($"Dashboard: [link]{server.EntryLink}[/]");

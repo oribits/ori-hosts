@@ -107,9 +107,9 @@ class Trouble extends Error {
   }
 }
 
-const OFFLINE = () => new Trouble('offline', "Can't Reach orihosts",
+const OFFLINE = () => new Trouble('offline', "Can't reach orihosts",
   "The dashboard stopped running, so this page can't load or change anything. Run 'orihosts dashboard' again and open the link it prints.");
-const SIGNED_OUT = () => new Trouble('signed-out', 'This Page Is Signed Out',
+const SIGNED_OUT = () => new Trouble('signed-out', 'This page is signed out',
   "Each run of the dashboard has its own sign-in link, and this page holds an older one. Open the link 'orihosts dashboard' printed.");
 
 /** fetch, with the two failures every call shares turned into words: the dashboard is gone, or this page is from an earlier run. */
@@ -129,7 +129,7 @@ async function get(path) {
   const text = await response.text();
   let body;
   try { body = JSON.parse(text); } catch { body = { error: text || response.statusText }; }
-  if (!response.ok) throw new Trouble('refused', "Couldn't Load This Page", body.error ?? response.statusText);
+  if (!response.ok) throw new Trouble('refused', "Couldn't load this page", body.error ?? response.statusText);
   return body;
 }
 
@@ -211,9 +211,20 @@ function statusOf(host) {
   return badge(text, TONES[host.status], host.health?.error);
 }
 
+function isLocal(url) {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return (protocol === 'http:' || protocol === 'https:') && (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost'));
+  } catch {
+    return false;
+  }
+}
+
 function address(host) {
   if (!host.url) return host.ports?.length ? h('span', { class: 'mono' }, host.ports.join(', ')) : dash();
-  return h('a', { href: host.url, target: '_blank', rel: 'noreferrer' }, host.url.replace(/\/$/, ''));
+  const text = host.url.replace(/\/$/, '');
+  // A launch profile can name any address; only one on this machine becomes a link.
+  return isLocal(host.url) ? h('a', { href: host.url, target: '_blank', rel: 'noreferrer' }, text) : h('span', { class: 'mono', title: 'Not an address on this machine, so not a link' }, text);
 }
 
 function hostBadges(host) {
@@ -286,7 +297,7 @@ function hostActions(host, { endNow = false, main = false } = {}) {
         verb: 'End now',
         tone: 'danger',
       })) return;
-      act(`${verb}:${host.pid}`, () => post(path, { force, now }));
+      act(`${verb}:${host.pid}`, () => post(path, { force, now, name: host.name }));
     },
   });
   return h('div', { class: 'actions' },
@@ -424,10 +435,10 @@ function hostsPage() {
       stat('Need Attention', attention, attention ? 'warn' : null),
       stat('Memory', `${memory.toLocaleString()} MB`)),
     hosts.length && !shown.length
-      ? empty('search', 'No Matching Hosts', `No running host's name, PID or port holds “${filters.hosts.trim()}”.`)
+      ? empty('search', 'No matching hosts', `No running host's name, PID or port holds “${filters.hosts.trim()}”.`)
       : hosts.length
         ? table([['Name'], ['PID', 'num'], ['Health'], ['Address'], ['Uptime', 'num'], ['Memory', 'num'], ['Kind'], ['']], rows)
-        : empty('empty', 'Nothing Is Running', ['Start a project from the ', h('a', { href: '#/catalog' }, 'catalog'), ', or a repository below.']),
+        : empty('empty', 'Nothing is running', ['Start a project from the ', h('a', { href: '#/catalog' }, 'catalog'), ', or a repository below.']),
     repos.length > 0 && h('h2', null, 'Repositories', h('span', { class: 'hint' }, 'with an orihosts.json')),
     repos.length > 0 && h('div', { class: 'panel' }, repos),
     activity.length > 0 && h('h2', null, 'Activity'),
@@ -461,8 +472,8 @@ function catalogPage() {
     items.length
       ? table([['Name'], ['Framework'], ['Ports'], ['Profiles'], ['Project'], ['']], rows)
       : wanted
-        ? empty('search', 'No Matching Projects', `No project's name or path holds “${filters.catalog.trim()}”.`)
-        : empty('catalog', 'No Projects Yet', "Add the folders that hold your repositories with 'orihosts init --global', then scan again."),
+        ? empty('search', 'No matching projects', `No project's name or path holds “${filters.catalog.trim()}”.`)
+        : empty('catalog', 'No projects yet', "Add the folders that hold your repositories with 'orihosts init --global', then scan again."),
   ];
 }
 
@@ -471,7 +482,7 @@ function hostPage(pid) {
   const back = h('a', { class: 'back', href: '#/hosts' }, icon('back'), 'Hosts');
   if (!host) {
     return [back, h('h1', null, `PID ${pid}`),
-      state ? empty('empty', 'No Longer Running', 'That host has stopped. Its captured output stays in its log file.') : h('p', { class: 'lead' }, 'Looking…')];
+      state ? empty('empty', 'No longer running', 'That host has stopped. Its captured output stays in its log file.') : h('p', { class: 'lead' }, 'Looking…')];
   }
 
   // The output keeps its element across redraws, so the stream and what was read stay; only its scroll place needs putting back.
@@ -553,14 +564,14 @@ async function projectPage(arg) {
         h('td', null, h('span', { class: 'name' }, p.name)),
         h('td', null, p.urls.length ? p.urls.flatMap((u, i) => [i ? ', ' : '', h('span', { class: 'mono' }, u)]) : dash()),
         h('td', { class: 'muted' }, p.environment ?? dash()))))
-      : empty('options', 'No Launch Profiles', 'It starts with its defaults.'),
+      : empty('options', 'No launch profiles', 'It starts with its defaults.'),
     h('h2', null, 'Logs'),
     project.logs.length
       ? table([['File'], ['Kind'], ['Written', 'num']], project.logs.map((l) => h('tr', null,
         h('td', { class: 'mono wrap' }, l.path),
         h('td', { class: 'muted' }, SOURCES[l.source]?.[0] ?? l.source),
         h('td', { class: 'num', title: moment(l.lastWrite) }, `${span(l.lastWrite)} ago`))))
-      : empty('file', 'No Logs Yet', "Start it from here or with 'orihosts start' and its output is kept."),
+      : empty('file', 'No logs yet', "Start it from here or with 'orihosts start' and its output is kept."),
   ];
 }
 
@@ -678,13 +689,13 @@ async function portsPage() {
           run: () => navigator.clipboard.writeText(`"applicationUrl": "${block.applicationUrl}"`).then(() => say('Copied.'), () => say('The browser did not allow copying.', true)),
         }))),
     !listeners.length
-      ? empty('ports', 'Nothing Listens', 'No process listens on a TCP port right now.')
+      ? empty('ports', 'Nothing listens', 'No process listens on a TCP port right now.')
       : shown.length
         ? table([['Port', 'num'], ['Address'], ['PID', 'num'], ['Process'], ['Host']], rows)
         : !scoped.length
-          ? empty('ports', 'No .NET Process Listens', ['No host, dotnet or other .NET app listens on a TCP port right now. ',
+          ? empty('ports', 'No .NET process listens', ['No host, dotnet or other .NET app listens on a TCP port right now. ',
             h('a', { href: '#/ports', onclick: (event) => { event.preventDefault(); portsScope = 'all'; render(); } }, 'Show all processes'), '.'])
-          : empty('search', 'No Matching Ports', `No port, PID or process holds “${filters.ports.trim()}”.`),
+          : empty('search', 'No matching ports', `No port, PID or process holds “${filters.ports.trim()}”.`),
   ];
 }
 
@@ -695,7 +706,7 @@ async function configPage() {
     f.problems.length > 0 && h('div', { class: 'panel' }, f.problems.map((p) => h('div', { class: 'finding' }, badge('Problem', 'bad'), h('span', { class: 'text' }, rich(p))))),
     f.text
       ? h('div', { class: 'panel' }, h('pre', { class: 'code' }, f.text))
-      : f.problems.length === 0 && empty('file', 'Not Written Yet', "'orihosts init --global' writes it with your roots and the defaults."),
+      : f.problems.length === 0 && empty('file', 'Not written yet', "'orihosts init --global' writes it with your roots and the defaults."),
   ];
   return [
     h('h1', null, 'Config'),
@@ -781,7 +792,7 @@ async function render() {
 /** What a page shows when it can't be drawn: the reason in a sentence, and a way to try again. */
 function troublePage(error) {
   const known = error instanceof Trouble;
-  const title = known ? error.title : 'Something Went Wrong';
+  const title = known ? error.title : 'Something went wrong';
   const sentence = known ? error.message : `The page hit an error it did not expect: ${error.message}`;
   return [
     h('h1', null, titles[route()[0]] ?? 'orihosts'),

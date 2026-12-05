@@ -48,6 +48,27 @@ public static class LaunchPlanFile
         return file;
     }
 
+    /// <summary>
+    /// Reads the plan and removes its file: the plan holds the environment with every ${NAME} filled in, and nothing
+    /// needs it on disk once the supervisor has it.
+    /// </summary>
+    public static LaunchPlan Take(string file)
+    {
+        LaunchPlan plan = Read(file);
+        Delete(file);
+        return plan;
+    }
+
+    public static void Delete(string file)
+    {
+        try {
+            System.IO.File.Delete(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            // Held by something else for a moment; the next prune takes it.
+        }
+    }
+
     public static LaunchPlan Read(string file) =>
         JsonSerializer.Deserialize(System.IO.File.ReadAllText(file), LaunchJsonContext.Default.LaunchPlan) ??
         throw new InvalidDataException($"{file} holds no launch plan.");

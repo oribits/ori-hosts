@@ -172,8 +172,9 @@ public sealed class DashboardServer : IAsyncDisposable
                 async workspace => {
                     StopRequest request = await ReadAsync(context, Json.StopRequest) ?? new StopRequest(false, false);
                     RunningHost host = await HostAsync(workspace, context, health: false);
+                    EnsureStillThatHost(host, request.Name);
                     EnsureMayTouch(workspace, host, request.Force);
-                bool gone = await _lifecycles(workspace).StopAsync(host, request.Now, context.RequestAborted);
+                    bool gone = await _lifecycles(workspace).StopAsync(host, request.Now, context.RequestAborted);
                     Note(
                         gone ? $"Stopped {host.Name} (pid {host.Pid})." : $"{host.Name} (pid {host.Pid}) is still running.",
                         gone ? "info" : "warning");
@@ -191,6 +192,7 @@ public sealed class DashboardServer : IAsyncDisposable
                 async workspace => {
                     StopRequest request = await ReadAsync(context, Json.StopRequest) ?? new StopRequest(false, false);
                     RunningHost host = await HostAsync(workspace, context, health: false);
+                    EnsureStillThatHost(host, request.Name);
                     EnsureMayTouch(workspace, host, request.Force);
                     HostLifecycle lifecycle = _lifecycles(workspace);
                     var options = new StartOptions { Force = MayForce(workspace, request.Force) };
@@ -349,7 +351,7 @@ public sealed class DashboardServer : IAsyncDisposable
             context => Guarded(
                 context,
                 async workspace => {
-                string userFile = workspace.Paths.UserConfigFile;
+                    string userFile = workspace.Paths.UserConfigFile;
                     ConfigFileJson user;
                     try {
                         UserConfig config = UserConfigLoader.Load(userFile);
@@ -650,6 +652,18 @@ public sealed class DashboardServer : IAsyncDisposable
 
     /// <summary>The dashboard acts on protected hosts only when the user config allows it and the page asked for it.</summary>
     private static bool MayForce(HostWorkspace workspace, bool asked) => asked && workspace.Config.Dashboard.AllowForce;
+
+    /// <summary>
+    /// The page names the host it showed for a pid. Between the page being drawn and the button being pressed that
+    /// host can end and its pid go to another: then nothing is stopped.
+    /// </summary>
+    private static void EnsureStillThatHost(RunningHost host, string? expected)
+    {
+        if (!string.IsNullOrEmpty(expected) && !string.Equals(host.Name, expected, StringComparison.OrdinalIgnoreCase)) {
+            throw new HostRefusedException(
+                $"Pid {host.Pid} is now {host.Name}, not {expected}: nothing was done. The page shows what runs now.");
+        }
+    }
 
     private static void EnsureMayTouch(HostWorkspace workspace, RunningHost host, bool asked)
     {

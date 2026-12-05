@@ -111,6 +111,10 @@ public class RedactorTests
     [InlineData("Shop__ClientSecret=s3cr3t app.exe", "s3cr3t")]
     [InlineData("git clone https://builder:pa55word@example.test/repo.git", "pa55word")]
     [InlineData("Authorization: Bearer abcdefghijklmnop1234", "abcdefghijklmnop1234")]
+    [InlineData("Authorization: Bearer abcd1234", "abcd1234")]
+    [InlineData("""{ "user": "sa", "password": "hunter2!", "port": 5000 }""", "hunter2!")]
+    [InlineData("""{"ConnectionString":"Server=.;Database=Shop;User Id=sa"}""", "User Id=sa")]
+    [InlineData("Shop__Credential=cr3dent1al app.exe", "cr3dent1al")]
     [InlineData("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl here", "eyJhbGciOiJIUzI1NiJ9")]
     public void Secrets_are_masked(string text, string secret)
     {
@@ -124,6 +128,7 @@ public class RedactorTests
     [InlineData(@"dotnet run --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj --launch-profile https")]
     [InlineData(@"""C:\Program Files\dotnet\dotnet.exe"" C:\Code\Acme\shop\bin\Debug\net10.0\Shop.Web.dll --urls http://localhost:5000")]
     [InlineData("Server=.;Database=ShopDev;Trusted_Connection=True;")]
+    [InlineData("""{ "name": "shop", "tokens": 5, "path": "C:\\Code" }""")]
     public void Ordinary_text_is_left_alone(string text) => Assert.Equal(text, Redactor.Redact(text).Value);
 
     [Fact]
