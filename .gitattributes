@@ -3,3 +3,6 @@
 * text=auto eol=crlf
 
 *.sh text eol=lf
+
+# Tools that edit these on GitHub (Dependabot) then change single lines, not whole files.
+/.github/** text eol=lf
