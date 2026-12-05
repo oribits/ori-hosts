@@ -324,6 +324,72 @@ public sealed class RepoCliTests : IDisposable
         Assert.Equal(ExitCodes.Refused, await RunAsync("init", "--global", "--root", _temp.Root));
     }
 
+    [Fact]
+    public async Task Init_agent_writes_both_files_once_and_a_dry_run_writes_nothing()
+    {
+        _directory = _temp.PathTo("shop", "src");   // the repository's root is found from below it
+        string claude = Path.Combine(_repo, "CLAUDE.md");
+        string agents = Path.Combine(_repo, "AGENTS.md");
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent", "--dry-run"));
+        Assert.False(File.Exists(claude));
+        Assert.False(File.Exists(agents));
+        Assert.Contains("Would write " + claude, _screen.ToString());
+        Assert.Contains("orihosts agent", _output.ToString());
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+        string written = File.ReadAllText(claude);
+        Assert.Contains("<!-- orihosts:begin sha=", written);
+        Assert.Contains("`orihosts agent`", written);
+        Assert.Equal(written, File.ReadAllText(agents));
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+        Assert.Equal(written, File.ReadAllText(claude));
+        Assert.Contains($"{agents} already has the orihosts section", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Init_agent_writes_only_AGENTS_md_when_CLAUDE_md_imports_it()
+    {
+        string claude = _temp.Write(Path.Combine("shop", "CLAUDE.md"), "# Shop\n\n@AGENTS.md\n");
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+
+        Assert.Equal("# Shop\n\n@AGENTS.md\n", File.ReadAllText(claude));
+        Assert.Contains("orihosts agent", File.ReadAllText(Path.Combine(_repo, "AGENTS.md")));
+    }
+
+    [Fact]
+    public async Task Init_agent_refuses_a_section_edited_by_hand_unless_forced()
+    {
+        string agents = _temp.Write(Path.Combine("shop", "AGENTS.md"), "# Shop\n");
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+        Assert.False(File.Exists(Path.Combine(_repo, "CLAUDE.md")));   // only the file there was
+        string edited = File.ReadAllText(agents).Replace("orihosts agent", "orihosts agent, please", StringComparison.Ordinal);
+        File.WriteAllText(agents, edited);
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("init", "--agent"));
+        Assert.Contains(agents, _screen.ToString());
+        Assert.Equal(edited, File.ReadAllText(agents));
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent", "--force"));
+        Assert.DoesNotContain("please", File.ReadAllText(agents));
+        Assert.StartsWith("# Shop\n", File.ReadAllText(agents), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--global")]
+    [InlineData("--no-schema")]
+    [InlineData("--root", "made-up")]
+    [InlineData("--solution", "Shop.slnx")]
+    public async Task Init_agent_with_an_option_for_orihosts_json_is_a_usage_error(params string[] other)
+    {
+        Assert.Equal(ExitCodes.Usage, await RunAsync(["init", "--agent", .. other]));
+
+        Assert.Contains("--agent", _screen.ToString());
+        Assert.False(File.Exists(Path.Combine(_repo, "AGENTS.md")));
+    }
+
     public void Dispose() => _temp.Dispose();
 }
 

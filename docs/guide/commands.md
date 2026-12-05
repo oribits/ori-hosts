@@ -30,6 +30,7 @@ The options and descriptions on this page are those `orihosts <command> --help` 
 | [`config`](#config) | | Show, check and describe the config files. |
 | [`dashboard`](#dashboard) | `serve` | Open the local web dashboard. Ctrl+C ends it. |
 | [`ef`](#ef) | | Run `dotnet ef` for a host, guarded. |
+| [`agent`](#agent) | | Print a guide for an AI coding agent: how to start, check and stop hosts with `orihosts`. |
 | [`help`](#help) | | Show the commands. |
 
 ## General rules
@@ -150,7 +151,7 @@ code `2`, and standard output stays empty.
 | `0` | Done. Also when there was nothing to do, such as stopping a host that is not running. |
 | `1` | Failed: a host did not start or stop, a build failed, a name matched nothing, `doctor` found a problem. |
 | `2` | Usage or config error: a command line that cannot be read (an unknown option, a missing argument), no host named, a name that matches several hosts or projects where one was wanted, an `ef` command it does not have, an invalid config file, a `${NAME}` that is not set. |
-| `3` | Refused: a protected host without `--force`, a port already taken, a guard said no, a file that already exists. |
+| `3` | Refused: a protected host without `--force`, a port already taken, a guard said no, a file that already exists, a section edited by hand (`init --agent`). |
 | `4` | Still starting when the wait ended. The host keeps going. |
 
 ## Looking
@@ -653,7 +654,8 @@ orihosts init [options]
 | `--solution <solution>` | The solution to read, when the folder holds several or none. |
 | `--root <root>` | With `--global`: a folder that holds your repositories. Repeat for several. |
 | `--no-schema` | Do not write the JSON schema next to the file. |
-| `--force` | Replace an existing file. |
+| `--agent` | Add a section for coding agents to this repository's `CLAUDE.md` and `AGENTS.md`, not `orihosts.json`. |
+| `--force` | Replace an existing file, or with `--agent` a section edited by hand. |
 | `--dry-run` | Say what would happen and change nothing. |
 
 For a repository, `init`:
@@ -677,6 +679,23 @@ With `--global`, `init` writes the [user config](user-config.md) to its default 
 `%APPDATA%\orihosts\config.json` (or under `ORIHOSTS_HOME` when that is set), with the given roots and every other
 setting at its default. Each root must be an existing folder. Without `--root`, in an interactive terminal, it asks
 for them. It also writes `orihosts.user.schema.json` beside the config, unless `--no-schema`.
+
+With `--agent`, `init` writes no `orihosts.json`. It adds a short section to the repository's `CLAUDE.md`
+and `AGENTS.md` that tells a coding agent to run [`orihosts agent`](#agent) before it starts, stops or checks a
+host, and to use `orihosts` in place of `dotnet run` and `dotnet watch`. The files are in the repository's root
+(the nearest folder above with `.git`), or in the current folder outside a repository:
+
+- It updates `CLAUDE.md` and `AGENTS.md` where they exist, and creates both when neither does. When `CLAUDE.md`
+  has a line `@AGENTS.md`, which makes Claude Code read `AGENTS.md`, it writes `AGENTS.md` only.
+- The section sits between `<!-- orihosts:begin sha=… -->` and `<!-- orihosts:end -->`, and is added at the end
+  of a file that has none, after one blank line. The rest of the file, its line endings and its byte order mark
+  are kept.
+- Run again, it leaves a section that says the same, and replaces one that an older `orihosts` wrote. A section
+  edited by hand (its text no longer matches the `sha` in its first marker) or with damaged markers is refused
+  with exit code `3`, and no file is written; `--force` replaces it, and only what lies between the markers.
+- `--dry-run` says what it would do to each file and prints the section.
+
+`--agent` with `--global`, `--solution`, `--root` or `--no-schema` stops with exit code `2`.
 
 ### config
 
@@ -772,6 +791,19 @@ orihosts ef <name> [<command>...] [options]
 
 Runs `dotnet ef` with the project, startup project and context filled in from `orihosts.json`. `update` and
 `migrations remove` pass a database guard first. See [Entity Framework Core](entity-framework.md).
+
+### agent
+
+```text
+orihosts agent
+```
+
+Prints a guide for an AI coding agent to standard output, as plain Markdown and nothing else: what `orihosts` is
+for, how to find, start, wait for, check and stop hosts with the command lines to use and what comes back, how
+to work in a worktree, which commands never end or ask a question, the exit codes, and the environment a host
+gets. Its first line names the version it describes, and its list of commands and table of exit codes come from
+the tool itself, so they match the version installed. An agent reads it once, before it runs or checks a .NET
+app; `orihosts init --agent` points a repository's `CLAUDE.md` and `AGENTS.md` to it.
 
 ### completion
 

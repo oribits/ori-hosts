@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
@@ -320,12 +321,22 @@ public static class RepoCommands
             Description = "With --global: a folder that holds your repositories. Repeat for several.",
         };
         var noSchema = new Option<bool>("--no-schema") { Description = "Do not write the JSON schema next to the file." };
-        var force = new Option<bool>("--force") { Description = "Replace an existing file." };
+        var agent = new Option<bool>("--agent") {
+            Description = "Add a section for coding agents to this repository's CLAUDE.md and AGENTS.md, not orihosts.json.",
+        };
+        var force = new Option<bool>("--force") { Description = "Replace an existing file, or with --agent a section edited by hand." };
         var command = new Command("init", "Write orihosts.json for this repository from its solution; or, with --global, the user config.")
         {
-            global, solution, roots, noSchema, force, DryRun,
+            global, solution, roots, noSchema, agent, force, DryRun,
         };
-        command.SetAction((parse, cancellation) => context.RunAsync(() => parse.GetValue(global) ?
+        command.SetAction((parse, cancellation) => context.RunAsync(() => parse.GetValue(agent) ?
+            Task.FromResult(InitAgent(
+                context,
+                [global, solution, roots, noSchema],
+                parse,
+                parse.GetValue(force),
+                parse.GetValue(DryRun))) :
+            parse.GetValue(global) ?
             InitUserAsync(
                 context,
                 parse.GetValue(roots) ?? [],
@@ -378,6 +389,70 @@ public static class RepoCommands
 
         if (!dryRun) {
             console.MarkupLine("Next: 'orihosts up' starts them, 'orihosts config validate' checks your edits.");
+            console.MarkupLine("For coding agents: 'orihosts init --agent' points CLAUDE.md and AGENTS.md to 'orihosts agent'.");
+        }
+
+        return ExitCodes.Ok;
+    }
+
+    /// <summary>
+    /// Writes the section that sends a coding agent to 'orihosts agent' into the repository's CLAUDE.md and AGENTS.md:
+    /// those that exist, both when neither does, and AGENTS.md alone when CLAUDE.md imports it. Nothing is written
+    /// when one of them holds a section edited by hand, unless forced.
+    /// </summary>
+    private static int InitAgent(CliContext context, Option[] notWith, ParseResult parse, bool force, bool dryRun)
+    {
+        if (notWith.Any(option => parse.GetResult(option) is { Implicit: false })) {
+            throw new CliException(
+                "--agent writes CLAUDE.md and AGENTS.md; it does not go with --global, --solution, --root or --no-schema.",
+                ExitCodes.Usage);
+        }
+
+        string folder = PathUtil.FindRepoRoot(context.Workspace.CurrentDirectory ?? Environment.CurrentDirectory);
+        string claude = Path.Combine(folder, "CLAUDE.md");
+        string agents = Path.Combine(folder, "AGENTS.md");
+        string[] files =
+            File.Exists(claude) && File.ReadLines(claude).Any(line => line.Trim() == "@AGENTS.md") ? [agents] :
+            File.Exists(claude) || File.Exists(agents) ? [.. new[] { claude, agents }.Where(File.Exists)] :
+            [claude, agents];
+
+        var edits = new List<(string File, AgentSectionEdit Edit)>();
+        foreach (string file in files) {
+            // Read as bytes, so that a byte order mark stays in the text and is written back.
+            string? existing = File.Exists(file) ? Encoding.UTF8.GetString(File.ReadAllBytes(file)) : null;
+            edits.Add((file, AgentSection.Apply(existing, AgentCommands.SectionBody, force)));
+        }
+
+        if (edits.FirstOrDefault(e => e.Edit.Result == AgentSectionResult.Refused) is { File: { } refused }) {
+            throw new CliException(
+                $"{refused} has an orihosts section that was edited by hand, or whose markers are damaged. Add --force to " +
+                "replace it, or --dry-run to see what would be written.",
+                ExitCodes.Refused);
+        }
+
+        IAnsiConsole console = context.Console;
+        foreach ((string file, AgentSectionEdit edit) in edits) {
+            if (edit.Result == AgentSectionResult.Unchanged) {
+                console.MarkupLineInterpolated($"[grey]{file} already has the orihosts section.[/]");
+                continue;
+            }
+
+            string what = edit.Result switch {
+                AgentSectionResult.Created => "a new file with the orihosts section",
+                AgentSectionResult.Appended => "the orihosts section added at its end",
+                _ => "the orihosts section brought up to date",
+            };
+            if (dryRun) {
+                console.MarkupLineInterpolated($"[grey]Would write {file}:[/] {what}.");
+                continue;
+            }
+
+            File.WriteAllText(file, edit.Text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            console.MarkupLineInterpolated($"[green]Wrote {file}[/]: {what}.");
+        }
+
+        if (dryRun) {
+            context.Output.WriteLine(AgentSection.Section(AgentCommands.SectionBody).ReplaceLineEndings());
         }
 
         return ExitCodes.Ok;

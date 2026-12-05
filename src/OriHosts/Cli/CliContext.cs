@@ -14,6 +14,15 @@ public static class ExitCodes
     public const int Usage = 2;
     public const int Refused = 3;
     public const int StillStarting = 4;
+
+    /// <summary>What each exit code means, in one sentence: the table the guide 'orihosts agent' prints.</summary>
+    public static IReadOnlyList<(int Code, string Meaning)> Meanings { get; } = [
+        (Ok, "Done. Also when there was nothing to do, such as stopping a host that is not running."),
+        (Failed, "Failed: did not start or stop, a build failed, a name matched nothing, doctor found a problem."),
+        (Usage, "Usage or config error: a command line that does not parse, a name that fits several hosts."),
+        (Refused, "Refused: a protected host, a port already taken, a guard said no, a file or section kept."),
+        (StillStarting, "Still starting when the wait ended. The host keeps going."),
+    ];
 }
 
 /// <summary>A command that stops with a message and an exit code, not a stack trace.</summary>

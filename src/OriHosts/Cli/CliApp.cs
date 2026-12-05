@@ -64,6 +64,7 @@ public static class CliApp
         RepoCommands.AddTo(root, context);
         DashboardCommands.AddTo(root, context);
         EfCommands.AddTo(root, context);
+        AgentCommands.AddTo(root, context);
 
         // Every argument called "name" takes a host or project name, and "targets" (up, down, build) hosts or groups.
         foreach (Argument? argument in root.Subcommands.SelectMany(c => c.Arguments).Where(a => a.Name is "name" or "targets")) {

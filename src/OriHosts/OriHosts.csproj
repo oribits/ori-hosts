@@ -43,6 +43,7 @@
   <ItemGroup>
     <!-- The dashboard page travels inside the tool: nothing to copy, nothing fetched from elsewhere. -->
     <EmbeddedResource Include="Dashboard/Assets/*" LogicalName="dashboard/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Agent/guide.md" LogicalName="agent/guide.md" />
     <InternalsVisibleTo Include="OriHosts.IntegrationTests" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../docs/images/icon.png" Pack="true" PackagePath="/" />
