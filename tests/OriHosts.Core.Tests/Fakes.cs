@@ -36,7 +36,12 @@ public sealed class FakeCommandRunner : ICommandRunner
 
     public Func<string, CommandResult> Answer { get; set; } = _ => new CommandResult(0, "", "");
 
-    public CommandResult Run(string file, IEnumerable<string> arguments, string? workingDirectory = null, TimeSpan? timeout = null)
+    public CommandResult Run(
+        string file,
+        IEnumerable<string> arguments,
+        string? workingDirectory = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellation = default)
     {
         string call = $"{file} {string.Join(' ', arguments)}";
         lock (Calls) {
@@ -48,7 +53,11 @@ public sealed class FakeCommandRunner : ICommandRunner
 
     public int AttachedExitCode { get; set; }
 
-    public int RunAttached(string file, IEnumerable<string> arguments, string? workingDirectory = null)
+    public int RunAttached(
+        string file,
+        IEnumerable<string> arguments,
+        string? workingDirectory = null,
+        CancellationToken cancellation = default)
     {
         Calls.Add($"{file} {string.Join(' ', arguments)}");
         return AttachedExitCode;
@@ -61,11 +70,18 @@ public sealed class FakeProcessKiller : IProcessKiller
 
     public List<int> Killed { get; } = [];
 
+    /// <summary>Pids that outlive a kill: still running afterwards, as a process that will not end does.</summary>
+    public HashSet<int> Unkillable { get; } = [];
+
     public bool IsRunning(int pid) => Running.Contains(pid);
 
     public bool KillTree(int pid, TimeSpan wait)
     {
         Killed.Add(pid);
+        if (Unkillable.Contains(pid)) {
+            return false;
+        }
+
         Running.Remove(pid);
         return true;
     }

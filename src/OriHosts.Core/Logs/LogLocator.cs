@@ -16,6 +16,16 @@ public enum LogSource
     App,
 }
 
+public static class LogSources
+{
+    /// <summary>How a source is named to a person and in JSON: output, errors or app.</summary>
+    public static string Name(this LogSource source) => source switch {
+        LogSource.CapturedErrors => "errors",
+        LogSource.App => "app",
+        _ => "output",
+    };
+}
+
 public sealed record LogFile(string Path, LogSource Source, DateTime LastWrite);
 
 /// <summary>Finds the log files of a host: what the tool captured, and what the app writes itself.</summary>

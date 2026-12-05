@@ -416,17 +416,6 @@ public sealed class HostLifecycle
     }
 
     /// <summary>
-    /// The same as <see cref="WaitAsync(WaitTarget, WaitOptions, Action{string, bool}?, CancellationToken)"/> for a host
-    /// just launched: any answer will do.
-    /// </summary>
-    public Task<StartupResult> WaitAsync(
-        Launched launched,
-        TimeSpan limit,
-        Action<string, bool>? onPhase = null,
-        CancellationToken cancellation = default) =>
-        WaitAsync(WaitTarget.From(launched), new WaitOptions(limit), onPhase, cancellation);
-
-    /// <summary>
     /// Waits until the target's app answers HTTP (or simply runs, when it has no address); or its supervisor ends with
     /// no app; or dotnet watch says the code did not build, or that the app ended; or time runs out. The phase it is in
     /// (building, starting, answering) goes to <paramref name="onPhase"/>, with whether it changed.
@@ -590,7 +579,7 @@ public sealed class HostLifecycle
         foreach (RunState? state in _workspace.States.All().Where(s => !RunLiveness.Runs(s, _workspace.Killer.IsRunning, processes))) {
             _workspace.States.Delete(state.Id);
             try {
-                File.Delete(Path.Combine(_workspace.Paths.StateDir, state.Id + ".plan"));
+                File.Delete(LaunchPlanFile.PathFor(_workspace.Paths.StateDir, state.Id));
             }
             catch (IOException) {
             }

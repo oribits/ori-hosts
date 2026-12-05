@@ -7,7 +7,7 @@ namespace OriHosts.Logs;
 /// <summary>
 /// Reads the end of a log, the part of it since a time or a mark, and keeps reading as it grows. Never locks the file
 /// against its writer. <see cref="Tail(string, int)"/> and the follows give lines as written, stamps and all;
-/// <see cref="LogLine.Parse"/> takes them apart.
+/// <see cref="LogLine.Parse(string)"/> takes them apart.
 /// </summary>
 public static class LogTailer
 {

@@ -134,6 +134,16 @@ public sealed record LogsJson(
     DateTimeOffset? To,
     bool? Matched);
 
+/// <summary>The actions a <see cref="HostActionJson"/> reports: what the command set out to do to the host.</summary>
+public static class ActionNames
+{
+    public const string Start = "start";
+    public const string Stop = "stop";
+    public const string Restart = "restart";
+    public const string Build = "build";
+    public const string Wait = "wait";
+}
+
 /// <summary>The outcomes a <see cref="HostActionJson"/> can have, and the exit code each stands for.</summary>
 public static class ActionOutcomes
 {
@@ -158,7 +168,7 @@ public static class ActionOutcomes
         Failed or BuildFailed or Unhealthy or StillRunning => ExitCodes.Failed,
 
         // Nothing to stop is no failure; nothing to wait for is.
-        NotRunning when action == "wait" => ExitCodes.Failed,
+        NotRunning when action == ActionNames.Wait => ExitCodes.Failed,
         TimedOut => ExitCodes.StillStarting,
         _ => ExitCodes.Ok,
     };

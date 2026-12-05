@@ -4,8 +4,10 @@ using OriHosts.Config;
 using OriHosts.Discovery;
 using OriHosts.Groups;
 using OriHosts.Io;
+using OriHosts.Launch;
 using OriHosts.Lifecycle;
 using OriHosts.Logs;
+using OriHosts.Platform;
 using OriHosts.State;
 using Spectre.Console;
 
@@ -14,8 +16,6 @@ namespace OriHosts.Cli;
 /// <summary>The wait command: until hosts that are already started answer, or their build fails, or time runs out.</summary>
 public static class WaitCommands
 {
-    private const string Action = "wait";
-
     // How long a run whose supervisor was just started may take to show up as a host, before it counts as not running.
     private static readonly TimeSpan Arriving = TimeSpan.FromSeconds(10);
 
@@ -31,6 +31,7 @@ public static class WaitCommands
         var timeout = new Option<int?>("--timeout") {
             Description = "Seconds to wait for each host (default: start.timeoutSec in the config).",
         };
+        timeout.Within(0, OptionLimits.MaxSeconds, "a number of seconds");
         Option<bool> healthy = LifecycleCommands.HealthyOption();
         var json = new Option<bool>("--json") { Description = "Write JSON for another program to read." };
         var command = new Command(
@@ -50,7 +51,7 @@ public static class WaitCommands
                     if (hosts.Count == 0) {
                         string message = $"{name} is not running: nothing to wait for. 'orihosts start {name}' starts it.";
                         context.Error(message);
-                        context.Record(new HostActionJson(name, Action, ActionOutcomes.NotRunning, Message: message));
+                        context.Record(new HostActionJson(name, ActionNames.Wait, ActionOutcomes.NotRunning, Message: message));
                         continue;
                     }
 
@@ -155,20 +156,23 @@ public static class WaitCommands
     }
 
     /// <summary>
-    /// True when a run by this name is on its way and not a host yet: its plan file waits for its supervisor, or its
-    /// record says it is not over and its supervisor runs.
+    /// True when a run the name means is on its way and not a host yet: its plan file waits for its supervisor, or its
+    /// record says it goes on (<see cref="RunLiveness"/>). The name is read as for a running host, as stop and logs read
+    /// it: a short name of this repository's file, the whole name, its start or a part of it; and a run goes by the name
+    /// it was started under and by the catalog's name for its project.
     /// </summary>
     private static bool IsArriving(HostWorkspace workspace, string name)
     {
-        string id = RunStateStore.IdFor(name);
-        if (File.Exists(Path.Combine(workspace.Paths.StateDir, id + ".plan"))) {
-            return true;
-        }
-
-        return workspace.States.All().Any(s =>
-            !s.Exited &&
-            string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase) &&
-            workspace.Killer.IsRunning(s.SupervisorPid));
+        IReadOnlyDictionary<int, ProcessInfo> processes = workspace.Processes.Snapshot();
+        IEnumerable<(string Name, string? Project)> runs = workspace.States.All()
+            .Where(s => RunLiveness.Runs(s, workspace.Killer.IsRunning, processes))
+            .Select(s => (s.Name, s.Project))
+            .Concat(LaunchPlanFile.Waiting(workspace.Paths.StateDir).Select(p => (p.Name, p.Project)));
+        IEnumerable<string> names = runs.SelectMany(run => workspace.Entries
+            .Where(e => run.Project is not null && PathUtil.SamePath(e.ProjectFile, run.Project))
+            .Select(e => e.Name)
+            .Prepend(run.Name));
+        return workspace.SelectNames(names, name).Count > 0;
     }
 
     /// <summary>Waits for one running host and keeps the result: ready, unhealthy, build-failed, timed-out or failed.</summary>
@@ -205,6 +209,6 @@ public static class WaitCommands
             (phase, changed) => console.Markup(changed ? $"  [grey]{phase}…[/]" : "[grey].[/]"),
             cancellation);
         console.WriteLine();
-        LifecycleCommands.Settle(context, host.Name, Action, log, profileName, result, limit);
+        LifecycleCommands.Settle(context, host.Name, ActionNames.Wait, log, profileName, result, limit);
     }
 }

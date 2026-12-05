@@ -13,7 +13,7 @@ using Spectre.Console;
 
 namespace OriHosts.Cli;
 
-/// <summary>The commands that change what runs: start, stop, restart, killall; and logs.</summary>
+/// <summary>The commands that change what runs: start, stop, restart and killall. logs is in <see cref="LogsCommand"/>.</summary>
 public static class LifecycleCommands
 {
     private static readonly Option<bool> DryRun = new("--dry-run") { Description = "Say what would happen and change nothing." };
@@ -27,7 +27,6 @@ public static class LifecycleCommands
         root.Subcommands.Add(Stop(context));
         root.Subcommands.Add(Restart(context));
         root.Subcommands.Add(KillAll(context));
-        root.Subcommands.Add(LogsCommand.Create(context));
     }
 
     /// <summary>The supervisor: this tool run again, hidden, to own one host. Not for people to call.</summary>
@@ -51,6 +50,7 @@ public static class LifecycleCommands
         var timeout = new Option<int?>("--timeout") {
             Description = "Seconds to wait for it to answer (default: start.timeoutSec in the config).",
         };
+        timeout.Within(0, OptionLimits.MaxSeconds, "a number of seconds");
         Option<bool> healthy = HealthyOption();
         var command = new Command("start", "Start a project hidden, with its output in a log, and wait until it answers.")
         {
@@ -116,7 +116,7 @@ public static class LifecycleCommands
         bool healthy,
         bool dryRun,
         CancellationToken cancellation,
-        string action = "start") =>
+        string action = ActionNames.Start) =>
         StartAsync(
             context,
             name,
@@ -138,7 +138,7 @@ public static class LifecycleCommands
         bool healthy,
         bool dryRun,
         CancellationToken cancellation,
-        string action = "start") =>
+        string action = ActionNames.Start) =>
         StartAsync(
             context,
             entry.Name,
@@ -265,7 +265,7 @@ public static class LifecycleCommands
         IAnsiConsole console = context.Progress;
         long elapsedMs = (long)result.Elapsed.TotalMilliseconds;
         string elapsed = Render.Span(result.Elapsed);
-        string good = action == "wait" ? ActionOutcomes.Ready : ActionOutcomes.Started;
+        string good = action == ActionNames.Wait ? ActionOutcomes.Ready : ActionOutcomes.Started;
 
         // Under watch, a file saved after the last change it took in, which it did not react to: said with any outcome.
         string? unseen = result.NotTakenIn;
@@ -345,7 +345,7 @@ public static class LifecycleCommands
                     $"{name}'s app ended; dotnet watch waits for a file to change before it starts it again.{whole}",
                     lastBuild: true);
 
-            case StartupOutcome.Failed when action == "wait":
+            case StartupOutcome.Failed when action == ActionNames.Wait:
                 return Failure(ActionOutcomes.Failed, $"{name} ended after {elapsed} without becoming ready.{whole}", lastBuild: false);
 
             case StartupOutcome.Failed:
@@ -444,7 +444,7 @@ public static class LifecycleCommands
                     context.Warn(message);
                     context.Record(new HostActionJson(
                         wanted ?? asked,
-                        "stop",
+                        ActionNames.Stop,
                         ActionOutcomes.NotRunning,
                         dryRun,
                         pid,
@@ -506,7 +506,7 @@ public static class LifecycleCommands
 
             context.Record(new HostActionJson(
                 host.Name,
-                "stop",
+                ActionNames.Stop,
                 outcome,
                 dryRun,
                 host.Pid,
@@ -525,6 +525,7 @@ public static class LifecycleCommands
         var timeout = new Option<int?>("--timeout") {
             Description = "Seconds to wait for it to answer (default: start.timeoutSec in the config).",
         };
+        timeout.Within(0, OptionLimits.MaxSeconds, "a number of seconds");
         Option<bool> healthy = HealthyOption();
         var command = new Command(
             "restart",
@@ -552,7 +553,16 @@ public static class LifecycleCommands
 
                 if (found.Count == 0) {
                     context.Progress.MarkupLineInterpolated($"{wanted} is not running; starting it.");
-                    await StartAsync(context, wanted, options, noWait: false, limit, healthyOnly, dryRun, cancellation, "restart");
+                    await StartAsync(
+                        context,
+                        wanted,
+                        options,
+                        noWait: false,
+                        limit,
+                        healthyOnly,
+                        dryRun,
+                        cancellation,
+                        ActionNames.Restart);
                     return Report(context);
                 }
 
@@ -564,7 +574,7 @@ public static class LifecycleCommands
                         context.Error(refused);
                         context.Record(new HostActionJson(
                             host.Name,
-                            "restart",
+                            ActionNames.Restart,
                             ActionOutcomes.Refused,
                             dryRun,
                             host.Pid,
@@ -588,7 +598,7 @@ public static class LifecycleCommands
                     context.Progress.MarkupLineInterpolated($"Would restart {host.Name} (pid {host.Pid}).");
                     context.Record(new HostActionJson(
                         host.Name,
-                        "restart",
+                        ActionNames.Restart,
                         ActionOutcomes.Started,
                         DryRun: true,
                         Pid: host.Pid,
@@ -598,7 +608,19 @@ public static class LifecycleCommands
                 }
 
                 if (!await context.Lifecycle.StopAsync(host, cancellation: cancellation)) {
-                    throw new CliException($"{host.Name} (pid {host.Pid}) is still running.");
+                    // Reported as stop reports it, so that the same event reads the same in JSON; it is not started again.
+                    string still = $"{host.Name} (pid {host.Pid}) is still running, so it was not started again.";
+                    context.Warn(still);
+                    context.Record(new HostActionJson(
+                        host.Name,
+                        ActionNames.Restart,
+                        ActionOutcomes.StillRunning,
+                        Pid: host.Pid,
+                        Url: host.Url,
+                        Urls: host.Urls,
+                        Profile: host.Profile,
+                        Message: still));
+                    return Report(context);
                 }
 
                 context.Progress.MarkupLineInterpolated($"Stopped {host.Name} (pid {host.Pid}).");
@@ -612,10 +634,19 @@ public static class LifecycleCommands
                         healthyOnly,
                         dryRun: false,
                         cancellation,
-                        "restart");
+                        ActionNames.Restart);
                 }
                 else {
-                    await StartAsync(context, entry, options, noWait: false, limit, healthyOnly, dryRun: false, cancellation, "restart");
+                    await StartAsync(
+                        context,
+                        entry,
+                        options,
+                        noWait: false,
+                        limit,
+                        healthyOnly,
+                        dryRun: false,
+                        cancellation,
+                        ActionNames.Restart);
                 }
 
                 return Report(context);

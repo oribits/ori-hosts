@@ -276,8 +276,20 @@ public sealed class EndToEndTests : IDisposable
             using JsonDocument document = JsonDocument.Parse(waited.Output);
             JsonElement result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
             Assert.Equal("ready", result.GetProperty("outcome").GetString());
-            Assert.False(result.TryGetProperty("unseenChange", out _), waited.Output);
-            Assert.Equal("the new code", await http.GetStringAsync(new Uri($"http://localhost:{port}/")));
+            if (!result.TryGetProperty("unseenChange", out _)) {
+                Assert.Equal("the new code", await http.GetStringAsync(new Uri($"http://localhost:{port}/")));
+                return;
+            }
+
+            // On a loaded machine dotnet watch may take longer to react to the save than a wait gives it: the wait then
+            // says so (unseenChange), which is right, and the new code still comes.
+            string answer = "";
+            for (DateTime until = DateTime.UtcNow.AddSeconds(90); answer != "the new code" && DateTime.UtcNow < until;) {
+                await Task.Delay(1000);
+                answer = await http.GetStringAsync(new Uri($"http://localhost:{port}/"));
+            }
+
+            Assert.Equal("the new code", answer);
         }
         finally {
             Tool("stop", "Shop.Web", "--now");

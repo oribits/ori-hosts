@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using OriHosts.Cli;
 using OriHosts.Config;
@@ -18,12 +19,14 @@ public sealed class RepoCliTests : IDisposable
     private readonly FakeDetachedSpawner _spawner = new();
     private readonly StringWriter _screen = new();
     private readonly StringWriter _output = new();
+    private readonly ConsoleCapture _consoles;
     private readonly AppPaths _paths;
     private readonly string _repo;
     private string _directory;
 
     public RepoCliTests()
     {
+        _consoles = new ConsoleCapture(_screen);
         _paths = AppPaths.UnderHome(_temp.PathTo("home"));
         _repo = _temp.CreateFolder("shop");
         _directory = _repo;
@@ -47,28 +50,28 @@ public sealed class RepoCliTests : IDisposable
 
     private void WriteRepoFile(string json) => File.WriteAllText(Path.Combine(_repo, RepoConfig.FileName), json);
 
-    private async Task<int> RunAsync(params string[] args)
-    {
-        IAnsiConsole console = AnsiConsole.Create(new AnsiConsoleSettings {
-            Ansi = AnsiSupport.No,
-            ColorSystem = ColorSystemSupport.NoColors,
-            Interactive = InteractionSupport.No,
-            Out = new AnsiConsoleOutput(_screen),
-        });
-        console.Profile.Width = 500;
-        return await CliApp.RunAsync(
+    /// <summary>
+    /// Runs a command line in-process. <see cref="_screen"/> gets both consoles in order; <see cref="_consoles"/> keeps
+    /// them apart.
+    /// </summary>
+    private async Task<int> RunAsync(params string[] args) =>
+        await CliApp.RunAsync(
             args,
             () => new HostWorkspace(_paths, _processes, _ports, _runner, _killer, _directory) {
                 EnvironmentVariable = name => name == "SHOP_TOKEN" ? "made-up-token" : null,
             },
-            console,
+            _consoles.Console(),
             _output,
-            _spawner);
-    }
+            _spawner,
+            _consoles.ErrorConsole());
 
-    /// <summary>The results of the one JSON document the standard output holds.</summary>
+    /// <summary>
+    /// The results of the one JSON document the standard output holds. Every --json test reads them here, and so also
+    /// checks that nothing went to the normal console, which in a real run is the standard output too.
+    /// </summary>
     private List<JsonElement> Results(out int exitCode)
     {
+        Assert.True(_consoles.Normal.ToString().Length == 0, $"In JSON mode the standard output got text: {_consoles.Normal}");
         using JsonDocument document = JsonDocument.Parse(_output.ToString());
         exitCode = document.RootElement.GetProperty("exitCode").GetInt32();
         return [.. document.RootElement.GetProperty("results").EnumerateArray().Select(r => r.Clone())];
@@ -224,6 +227,21 @@ public sealed class RepoCliTests : IDisposable
     }
 
     [Fact]
+    public async Task Build_as_json_interrupted_writes_its_one_document_with_what_was_built()
+    {
+        // The second build is where Ctrl+C lands: the runner ends it and says so.
+        _runner.Answer = call => call.Contains("Shop.Web.csproj", StringComparison.Ordinal) ?
+            throw new OperationCanceledException() :
+            new CommandResult(0, "Build succeeded.", "");
+
+        Assert.Equal(ExitCodes.Failed, await RunAsync("build", "--json"));
+
+        using JsonDocument document = JsonDocument.Parse(_output.ToString());
+        Assert.Equal("interrupted", document.RootElement.GetProperty("error").GetProperty("kind").GetString());
+        Assert.Equal(["built"], Results(out _).Select(r => r.GetProperty("outcome").GetString()));
+    }
+
+    [Fact]
     public async Task Build_as_json_parses_errors()
     {
         const string Error =
@@ -375,6 +393,96 @@ public sealed class RepoCliTests : IDisposable
         Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent", "--force"));
         Assert.DoesNotContain("please", File.ReadAllText(agents));
         Assert.StartsWith("# Shop\n", File.ReadAllText(agents), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Init_agent_changes_neither_file_when_one_of_them_was_edited_by_hand()
+    {
+        string claude = _temp.Write(Path.Combine("shop", "CLAUDE.md"), "# Shop\n");
+        string agents = _temp.Write(Path.Combine("shop", "AGENTS.md"), "# Shop for agents\n");
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+        string edited = File.ReadAllText(agents).Replace("orihosts agent", "orihosts agent, please", StringComparison.Ordinal);
+        File.WriteAllText(agents, edited);
+        File.WriteAllText(claude, "# Shop, renamed\n");   // fine: it has no section, and would get one
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("init", "--agent"));
+
+        Assert.Equal("# Shop, renamed\n", File.ReadAllText(claude));
+        Assert.Equal(edited, File.ReadAllText(agents));
+    }
+
+    [Fact]
+    public async Task Init_agent_dry_run_shows_what_a_section_edited_by_hand_would_get()
+    {
+        string agents = _temp.Write(Path.Combine("shop", "AGENTS.md"), "# Shop\n");
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+        string edited = File.ReadAllText(agents).Replace("orihosts agent", "orihosts agent, please", StringComparison.Ordinal);
+        File.WriteAllText(agents, edited);
+
+        // Without --force: the refusal the real run would meet, after what it would do.
+        Assert.Equal(ExitCodes.Refused, await RunAsync("init", "--agent", "--dry-run"));
+        Assert.Contains($"Would refuse {agents}", _screen.ToString());
+        Assert.Contains("--dry-run as well", _screen.ToString());
+        Assert.Contains("<!-- orihosts:begin sha=", _output.ToString());
+
+        // With it: what would be written, and nothing written.
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent", "--force", "--dry-run"));
+        Assert.Contains($"Would write {agents}: the orihosts section, which was edited by hand, replaced (--force).", _screen.ToString());
+        Assert.Equal(edited, File.ReadAllText(agents));
+    }
+
+    [Fact]
+    public async Task Init_agent_refuses_a_file_that_is_not_UTF_8_and_writes_neither()
+    {
+        string claude = _temp.Write(Path.Combine("shop", "CLAUDE.md"), "# Shop\n");
+        string agents = Path.Combine(_repo, "AGENTS.md");
+        byte[] ansi = [.. "# Caf"u8, 0xE9, (byte)'\n'];   // an e with an acute accent, as Windows-1252 saves it
+        File.WriteAllBytes(agents, ansi);
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("init", "--agent"));
+
+        Assert.Contains($"{agents} is not UTF-8", _screen.ToString());
+        Assert.Equal(ansi, File.ReadAllBytes(agents));
+        Assert.Equal("# Shop\n", File.ReadAllText(claude));
+    }
+
+    [Fact]
+    public async Task Init_agent_keeps_a_UTF_16_file_in_UTF_16_and_a_UTF_8_one_with_its_byte_order_mark()
+    {
+        string claude = Path.Combine(_repo, "CLAUDE.md");
+        string agents = Path.Combine(_repo, "AGENTS.md");
+        File.WriteAllText(claude, "# Shop\r\n", new UnicodeEncoding(bigEndian: false, byteOrderMark: true));   // as PowerShell 5 saves it
+        File.WriteAllText(agents, "# Shop\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+
+        byte[] utf16 = File.ReadAllBytes(claude);
+        Assert.Equal([0xFF, 0xFE], utf16[..2]);
+        Assert.Contains("`orihosts agent`", Encoding.Unicode.GetString(utf16[2..]));
+        byte[] utf8 = File.ReadAllBytes(agents);
+        Assert.Equal([0xEF, 0xBB, 0xBF], utf8[..3]);
+        Assert.Contains("`orihosts agent`", Encoding.UTF8.GetString(utf8[3..]));
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("init", "--agent"));
+        Assert.Contains($"{claude} already has the orihosts section", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Init_agent_writes_no_file_when_one_cannot_be_written()
+    {
+        string claude = _temp.Write(Path.Combine("shop", "CLAUDE.md"), "# Shop\n");
+        string agents = _temp.Write(Path.Combine("shop", "AGENTS.md"), "# Shop for agents\n");
+        File.SetAttributes(agents, FileAttributes.ReadOnly);
+        try {
+            Assert.Equal(ExitCodes.Failed, await RunAsync("init", "--agent"));
+
+            Assert.Contains($"{agents} cannot be written", _screen.ToString());
+            Assert.Equal("# Shop\n", File.ReadAllText(claude));
+            Assert.Equal("# Shop for agents\n", File.ReadAllText(agents));
+        }
+        finally {
+            File.SetAttributes(agents, FileAttributes.Normal);
+        }
     }
 
     [Theory]

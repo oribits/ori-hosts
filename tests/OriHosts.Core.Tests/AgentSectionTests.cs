@@ -1,3 +1,4 @@
+using System.Text;
 using OriHosts.Init;
 
 namespace OriHosts.Core.Tests;
@@ -111,5 +112,66 @@ public class AgentSectionTests
 
         Assert.StartsWith("\uFEFF# Shop", text, StringComparison.Ordinal);
         Assert.Equal(1, text.Count(c => c == '\uFEFF'));
+    }
+
+    [Fact]
+    public void A_UTF_8_file_with_a_byte_order_mark_is_written_back_with_it()
+    {
+        byte[] bytes = [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes("# Caf\u00E9\n")];
+
+        AgentFile file = AgentFile.Read(bytes);
+        byte[] written = file.Encode(AgentSection.Apply(file.Text, Body, force: false).Text);
+
+        Assert.Null(file.Problem);
+        Assert.Equal([0xEF, 0xBB, 0xBF], written[..3]);
+        Assert.StartsWith("\uFEFF# Caf\u00E9\n", Encoding.UTF8.GetString(written), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_UTF_8_file_without_a_byte_order_mark_gets_none()
+    {
+        AgentFile file = AgentFile.Read(Encoding.UTF8.GetBytes("# Caf\u00E9\n"));
+        byte[] written = file.Encode(AgentSection.Apply(file.Text, Body, force: false).Text);
+
+        Assert.Equal((byte)'#', written[0]);
+        Assert.StartsWith("# Caf\u00E9\n", new UTF8Encoding(false, true).GetString(written), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_UTF_16_file_with_a_byte_order_mark_is_written_back_in_UTF_16(bool bigEndian)
+    {
+        var utf16 = new UnicodeEncoding(bigEndian, byteOrderMark: true);
+        byte[] bytes = [.. utf16.GetPreamble(), .. utf16.GetBytes("# Caf\u00E9\r\n")];
+
+        AgentFile file = AgentFile.Read(bytes);
+        byte[] written = file.Encode(AgentSection.Apply(file.Text, Body, force: false).Text);
+
+        Assert.Null(file.Problem);
+        Assert.Equal(utf16.GetPreamble(), written[..2]);
+        string text = utf16.GetString(written);
+        Assert.StartsWith("\uFEFF# Caf\u00E9\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("<!-- orihosts:end -->\r\n", text, StringComparison.Ordinal);
+        Assert.Equal(AgentSectionResult.Unchanged, AgentSection.Apply(AgentFile.Read(written).Text, Body, force: false).Result);
+    }
+
+    [Fact]
+    public void A_file_in_a_code_page_with_a_letter_UTF_8_does_not_allow_is_refused()
+    {
+        byte[] bytes = [.. Encoding.ASCII.GetBytes("# Caf"), 0xE9, (byte)'\n'];   // an e with an acute accent, as Windows-1252 saves it
+
+        AgentFile file = AgentFile.Read(bytes);
+
+        Assert.Null(file.Text);
+        Assert.Contains("is not UTF-8", file.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_UTF_16_file_without_a_byte_order_mark_is_refused()
+    {
+        AgentFile file = AgentFile.Read(Encoding.Unicode.GetBytes("# Shop\n"));
+
+        Assert.Contains("NUL", file.Problem, StringComparison.Ordinal);
     }
 }

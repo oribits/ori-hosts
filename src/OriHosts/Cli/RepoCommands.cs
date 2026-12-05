@@ -1,7 +1,6 @@
 using System.CommandLine;
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
@@ -90,6 +89,7 @@ public static class RepoCommands
         var timeout = new Option<int?>("--timeout") {
             Description = "Seconds to wait for each host (default: start.timeoutSec in the config).",
         };
+        timeout.Within(0, OptionLimits.MaxSeconds, "a number of seconds");
         Option<bool> healthy = LifecycleCommands.HealthyOption();
         var command = new Command("up", "Start this repository's hosts in dependency order, waiting for each to be healthy.")
         {
@@ -150,7 +150,8 @@ public static class RepoCommands
 
                     foreach (CatalogEntry skipped in entries.Skip(i + 1)) {
                         string message = $"Not started, because {keys[i]} is not up.";
-                        context.Record(new HostActionJson(skipped.Name, "start", ActionOutcomes.Skipped, dryRun, Message: message));
+                        context.Record(
+                            new HostActionJson(skipped.Name, ActionNames.Start, ActionOutcomes.Skipped, dryRun, Message: message));
                     }
 
                     break;
@@ -191,7 +192,7 @@ public static class RepoCommands
                     if (found.Count == 0) {
                         string message = $"No running host matches '{name}'.";
                         context.Warn(message);
-                        context.Record(new HostActionJson(name, "stop", ActionOutcomes.NotRunning, dryRun, Message: message));
+                        context.Record(new HostActionJson(name, ActionNames.Stop, ActionOutcomes.NotRunning, dryRun, Message: message));
                         return LifecycleCommands.Report(context);
                     }
 
@@ -218,7 +219,8 @@ public static class RepoCommands
                     if (mine.Count == 0) {
                         string message = $"{entry.Settings!.Key} is not running.";
                         context.Progress.MarkupLineInterpolated($"[grey]{message}[/]");
-                        context.Record(new HostActionJson(entry.Name, "stop", ActionOutcomes.NotRunning, dryRun, Message: message));
+                        context.Record(
+                            new HostActionJson(entry.Name, ActionNames.Stop, ActionOutcomes.NotRunning, dryRun, Message: message));
                         continue;
                     }
 
@@ -241,22 +243,24 @@ public static class RepoCommands
         };
         configuration.Aliases.Add("-c");
         var command = new Command("build", "Build the projects behind hosts with 'dotnet build'.") { targets, configuration, DryRun, Json };
-        command.SetAction((parse, _) => {
+        command.SetAction((parse, cancellation) => {
             context.JsonMode = parse.GetValue(Json);
             return context.RunAsync(() => Task.FromResult(BuildAll(
                 context,
                 parse.GetValue(targets) ?? [],
                 parse.GetValue(configuration),
-                parse.GetValue(DryRun))));
+                parse.GetValue(DryRun),
+                cancellation)));
         });
         return command;
     }
 
     /// <summary>
     /// Builds each project in turn and stops at the first that fails. A person watches the build run in this console;
-    /// in JSON mode its output is captured instead, and the errors in it are reported.
+    /// in JSON mode its output is captured instead, and the errors in it are reported. Ctrl+C ends the build that runs,
+    /// and the command with it.
     /// </summary>
-    private static int BuildAll(CliContext context, string[] wanted, string? configuration, bool dryRun)
+    private static int BuildAll(CliContext context, string[] wanted, string? configuration, bool dryRun, CancellationToken cancellation)
     {
         List<CatalogEntry> entries = RepoFor(context, wanted, "build") is { } repo ?
             EntriesOf(context, repo, GroupPlanner.Up(repo.Config!, wanted)) :
@@ -272,27 +276,28 @@ public static class RepoCommands
                 string command = $"dotnet {string.Join(' ', arguments)}";
                 context.Progress.MarkupLineInterpolated($"Would run: [grey]{command}[/]");
                 string would = $"Would run: {command}";
-                context.Record(new HostActionJson(entry.Name, "build", ActionOutcomes.Built, DryRun: true, Message: would));
+                context.Record(new HostActionJson(entry.Name, ActionNames.Build, ActionOutcomes.Built, DryRun: true, Message: would));
                 continue;
             }
 
             context.Progress.MarkupLineInterpolated($"[bold]Building {entry.Name}[/]");
             if (!context.JsonMode) {
-                int code = context.Workspace.Runner.RunAttached(dotnet, arguments, entry.ProjectDir);
+                int code = context.Workspace.Runner.RunAttached(dotnet, arguments, entry.ProjectDir, cancellation);
                 if (code != 0) {
                     throw new CliException($"{entry.Name} did not build (dotnet build ended with {code}).");
                 }
 
-                context.Record(new HostActionJson(entry.Name, "build", ActionOutcomes.Built));
+                context.Record(new HostActionJson(entry.Name, ActionNames.Build, ActionOutcomes.Built));
                 continue;
             }
 
             // The same limit as the dashboard's build.
             var clock = Stopwatch.StartNew();
-            CommandResult result = context.Workspace.Runner.Run(dotnet, arguments, entry.ProjectDir, TimeSpan.FromMinutes(10));
+            CommandResult result =
+                context.Workspace.Runner.Run(dotnet, arguments, entry.ProjectDir, TimeSpan.FromMinutes(10), cancellation);
             long elapsedMs = clock.ElapsedMilliseconds;
             if (result.Succeeded) {
-                context.Record(new HostActionJson(entry.Name, "build", ActionOutcomes.Built, ElapsedMs: elapsedMs));
+                context.Record(new HostActionJson(entry.Name, ActionNames.Build, ActionOutcomes.Built, ElapsedMs: elapsedMs));
                 continue;
             }
 
@@ -302,7 +307,7 @@ public static class RepoCommands
             context.Error(message);
             context.Record(new HostActionJson(
                 entry.Name,
-                "build",
+                ActionNames.Build,
                 ActionOutcomes.Failed,
                 ElapsedMs: elapsedMs,
                 Message: message,
@@ -397,8 +402,10 @@ public static class RepoCommands
 
     /// <summary>
     /// Writes the section that sends a coding agent to 'orihosts agent' into the repository's CLAUDE.md and AGENTS.md:
-    /// those that exist, both when neither does, and AGENTS.md alone when CLAUDE.md imports it. Nothing is written
-    /// when one of them holds a section edited by hand, unless forced.
+    /// those that exist, both when neither does, and AGENTS.md alone when CLAUDE.md imports it. No file is written when
+    /// one of them is refused: a section edited by hand (unless forced), a file in an encoding this tool does not
+    /// write, or a file that cannot be opened for writing. A dry run says what it would do to each file, refusals
+    /// included, and ends with the exit code the real run would have.
     /// </summary>
     private static int InitAgent(CliContext context, Option[] notWith, ParseResult parse, bool force, bool dryRun)
     {
@@ -416,30 +423,52 @@ public static class RepoCommands
             File.Exists(claude) || File.Exists(agents) ? [.. new[] { claude, agents }.Where(File.Exists)] :
             [claude, agents];
 
-        var edits = new List<(string File, AgentSectionEdit Edit)>();
-        foreach (string file in files) {
-            // Read as bytes, so that a byte order mark stays in the text and is written back.
-            string? existing = File.Exists(file) ? Encoding.UTF8.GetString(File.ReadAllBytes(file)) : null;
-            edits.Add((file, AgentSection.Apply(existing, AgentCommands.SectionBody, force)));
+        // Read as bytes and told what they are, so that a byte order mark stays in the text and is written back, and a
+        // file that is not UTF-8 (or UTF-16 with a mark) is refused rather than written back with its letters lost.
+        var read = files
+            .Select(file => (File: file, Read: File.Exists(file) ? AgentFile.Read(File.ReadAllBytes(file)) : AgentFile.New))
+            .ToList();
+        if (read.FirstOrDefault(r => r.Read.Problem is not null) is { File: { } unreadable, Read.Problem: { } problem }) {
+            throw new CliException($"{unreadable} {problem} No file was written.", ExitCodes.Refused);
         }
 
-        if (edits.FirstOrDefault(e => e.Edit.Result == AgentSectionResult.Refused) is { File: { } refused }) {
-            throw new CliException(
-                $"{refused} has an orihosts section that was edited by hand, or whose markers are damaged. Add --force to " +
-                "replace it, or --dry-run to see what would be written.",
-                ExitCodes.Refused);
+        string body = AgentCommands.SectionBody;
+        var edits = read
+            .Select(r => (
+                r.File,
+                r.Read,
+                Edit: AgentSection.Apply(r.Read.Text, body, force),
+                HandEdited: AgentSection.Apply(r.Read.Text, body, force: false).Result == AgentSectionResult.Refused))
+            .ToList();
+        string? refused = edits.FirstOrDefault(e => e.Edit.Result == AgentSectionResult.Refused).File;
+        string refusal =
+            $"{refused} has an orihosts section that was edited by hand, or whose markers are damaged, so no file was written. " +
+            "Add --force to replace the section, and only the section; with --dry-run as well, it says what it would write.";
+        if (refused is not null && !dryRun) {
+            throw new CliException(refusal, ExitCodes.Refused);
         }
 
         IAnsiConsole console = context.Console;
-        foreach ((string file, AgentSectionEdit edit) in edits) {
+        if (!dryRun) {
+            EnsureWritable([.. edits.Where(e => e.Edit.Result != AgentSectionResult.Unchanged).Select(e => e.File)]);
+        }
+
+        foreach ((string file, AgentFile agentFile, AgentSectionEdit edit, bool handEdited) in edits) {
             if (edit.Result == AgentSectionResult.Unchanged) {
                 console.MarkupLineInterpolated($"[grey]{file} already has the orihosts section.[/]");
+                continue;
+            }
+
+            if (edit.Result == AgentSectionResult.Refused) {
+                const string why = "its orihosts section was edited by hand, or its markers are damaged; --force replaces it.";
+                console.MarkupLineInterpolated($"[yellow]Would refuse {file}:[/] {why}");
                 continue;
             }
 
             string what = edit.Result switch {
                 AgentSectionResult.Created => "a new file with the orihosts section",
                 AgentSectionResult.Appended => "the orihosts section added at its end",
+                _ when handEdited => "the orihosts section, which was edited by hand, replaced (--force)",
                 _ => "the orihosts section brought up to date",
             };
             if (dryRun) {
@@ -447,15 +476,36 @@ public static class RepoCommands
                 continue;
             }
 
-            File.WriteAllText(file, edit.Text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.WriteAllBytes(file, agentFile.Encode(edit.Text));
             console.MarkupLineInterpolated($"[green]Wrote {file}[/]: {what}.");
         }
 
         if (dryRun) {
             context.Output.WriteLine(AgentSection.Section(AgentCommands.SectionBody).ReplaceLineEndings());
+            if (refused is not null) {
+                // What the real run would end with: the same refusal, after the dry run has shown everything.
+                throw new CliException(refusal, ExitCodes.Refused);
+            }
         }
 
         return ExitCodes.Ok;
+    }
+
+    /// <summary>
+    /// Opens each file for writing, and writes nothing: a file that is read-only or locked, or a folder that takes no
+    /// new file, stops the command before any file is changed. A file that was not there is not left behind.
+    /// </summary>
+    private static void EnsureWritable(IEnumerable<string> files)
+    {
+        foreach (string file in files) {
+            try {
+                FileOptions options = File.Exists(file) ? FileOptions.None : FileOptions.DeleteOnClose;
+                using var probe = new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite, 1, options);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                throw new CliException($"{file} cannot be written: {e.Message} No file was written.");
+            }
+        }
     }
 
     private static async Task<int> InitUserAsync(

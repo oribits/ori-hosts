@@ -22,12 +22,14 @@ public sealed class CliTests : IDisposable
     private readonly FakeDetachedSpawner _spawner = new();
     private readonly StringWriter _screen = new();
     private readonly StringWriter _output = new();
+    private readonly ConsoleCapture _consoles;
     private readonly AppPaths _paths;
     private readonly string _shopApp;
     private IHealthProbe? _probe;
 
     public CliTests()
     {
+        _consoles = new ConsoleCapture(_screen);
         _paths = AppPaths.UnderHome(_temp.PathTo("home"));
         _temp.CreateFolder(Path.Combine("code", "shop", ".git"));
         _temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7811");
@@ -42,28 +44,29 @@ public sealed class CliTests : IDisposable
         UserConfigLoader.Save(config, _paths.UserConfigFile);
     }
 
-    private async Task<int> RunAsync(params string[] args)
-    {
-        IAnsiConsole console = AnsiConsole.Create(new AnsiConsoleSettings {
-            Ansi = AnsiSupport.No,
-            ColorSystem = ColorSystemSupport.NoColors,
-            Interactive = InteractionSupport.No,
-            Out = new AnsiConsoleOutput(_screen),
-        });
-        console.Profile.Width = 500;
-        return await CliApp.RunAsync(
+    /// <summary>
+    /// Runs a command line in-process. <see cref="_screen"/> gets both consoles in order; <see cref="_consoles"/> keeps
+    /// them apart, so that a test can see what went to the standard output and what to the error stream.
+    /// </summary>
+    private async Task<int> RunAsync(params string[] args) =>
+        await CliApp.RunAsync(
             args,
             () => _probe is null ?
                 new HostWorkspace(_paths, _processes, _ports, new FakeCommandRunner(), _killer) :
                 new HostWorkspace(_paths, _processes, _ports, new FakeCommandRunner(), _killer) { Probe = _probe },
-            console,
+            _consoles.Console(),
             _output,
-            _spawner);
-    }
+            _spawner,
+            _consoles.ErrorConsole());
 
-    /// <summary>The whole standard output read as one JSON document: anything else there fails the parse.</summary>
+    /// <summary>
+    /// The whole standard output read as one JSON document: anything else there fails the parse. Every --json test
+    /// reads its document here, and so also checks that nothing went to the normal console, which in a real run is the
+    /// standard output too.
+    /// </summary>
     private JsonElement Document()
     {
+        Assert.True(_consoles.Normal.ToString().Length == 0, $"In JSON mode the standard output got text: {_consoles.Normal}");
         using JsonDocument document = JsonDocument.Parse(_output.ToString());
         return document.RootElement.Clone();
     }
@@ -593,11 +596,18 @@ public sealed class CliTests : IDisposable
         Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--since", "start", "--until-match", "Now listening", "--json"));
         Assert.True(Document().GetProperty("matched").GetBoolean());
 
-        // Without --since, only what comes after the end counts.
+        // Without --since, only what comes after the end counts. The command offers no sign that it has read the end
+        // and follows: the line is written again until it ends, so a line written before then (shown, but no match)
+        // does not leave it waiting out its time on a loaded machine.
         _output.GetStringBuilder().Clear();
         Task<int> waiting = RunAsync("logs", "shop", "--until-match", "Application started", "--for", "20");
-        await Task.Delay(300);
-        await File.AppendAllTextAsync(log, Stamped(DateTimeOffset.UtcNow, "info: Application started.") + Environment.NewLine);
+        while (!waiting.IsCompleted) {
+            await File.AppendAllTextAsync(log, Stamped(DateTimeOffset.UtcNow, "info: Application started.") + Environment.NewLine);
+            for (int i = 0; i < 6 && !waiting.IsCompleted; i++) {
+                await Task.Delay(50);
+            }
+        }
+
         Assert.Equal(ExitCodes.Ok, await waiting);
         Assert.Equal("info: Application started.", OutputLines()[^1]);
 
@@ -621,12 +631,99 @@ public sealed class CliTests : IDisposable
         states.Save(state);
         _killer.Running.Add(77);
 
+        // Safe whenever the command gets to its follow: a run seen to end while it follows and one that had ended when
+        // it began both end it with 1 and the same words; only how soon differs.
         Task<int> following = RunAsync("logs", "shop", "--until-match", "never shown", "--for", "30");
         await Task.Delay(300);
         states.Save(state with { Exited = true, ExitCode = 1 });
 
         Assert.Equal(ExitCodes.Failed, await following);
         Assert.Contains("shop ended before a line matched", _screen.ToString());
+    }
+
+    /// <summary>A record of shop's run, which ended.</summary>
+    private void ShopRunEnded() => new RunStateStore(_paths.StateDir).Save(new RunState {
+        Id = RunStateStore.IdFor("shop"),
+        Name = "shop",
+        WorkingDirectory = _temp.PathTo("code"),
+        Log = Path.Combine(_paths.LogDir, "shop.log"),
+        ErrorLog = Path.Combine(_paths.LogDir, "shop.err.log"),
+        SupervisorPid = 77,
+        Exited = true,
+        ExitCode = 1,
+    });
+
+    [Fact]
+    public async Task Until_match_on_a_run_that_has_ended_ends_at_once_with_one()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        ShopLog(Stamped(now.AddSeconds(-5), "orihosts: start shop"), Stamped(now.AddSeconds(-4), "error: the build failed"));
+        ShopRunEnded();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        // No --for: the limit would be start.timeoutSec, minutes.
+        Assert.Equal(ExitCodes.Failed, await RunAsync("logs", "shop", "--until-match", "Now listening"));
+
+        Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));
+        Assert.Contains("shop ended before a line matched", _screen.ToString());
+
+        // The lines from the --since point are tried first.
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--since", "start", "--until-match", "build failed"));
+    }
+
+    [Fact]
+    public async Task Until_match_on_an_app_s_own_log_waits_its_time_whatever_the_run_did()
+    {
+        AppLog("info: no listening yet");
+        ShopRunEnded();
+
+        Assert.Equal(ExitCodes.StillStarting, await RunAsync("logs", "shop", "--app", "--until-match", "Now listening", "--for", "1"));
+    }
+
+    /// <summary>shop's own log, in its App_Data/logs folder: lines as the app writes them.</summary>
+    private string AppLog(params string[] lines)
+    {
+        string log = _temp.Write(Path.Combine("code", "shop", "App_Data", "logs", "shop-20261205.log"), "");
+        File.WriteAllLines(log, lines);
+        return log;
+    }
+
+    [Fact]
+    public async Task An_app_s_own_log_is_shown_with_the_times_it_wrote()
+    {
+        string[] lines = ["2026-12-05T10:00:00.000Z info: Shop.Web started", "2026-12-05T10:00:01.250Z warn: slow request"];
+        AppLog(lines);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--app"));
+        Assert.Equal(lines, OutputLines());
+
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Ok, await RunAsync("logs", "shop", "--app", "--since", "5m", "--json"));
+        JsonElement document = Document();
+        Assert.Equal("app", document.GetProperty("source").GetString());
+        Assert.Equal(lines, document.GetProperty("lines").EnumerateArray().Select(l => l.GetString()));
+        Assert.False(document.GetProperty("timed").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("logs", "shop", "--for", "4294968")]
+    [InlineData("logs", "shop", "--for", "-5")]
+    [InlineData("logs", "shop", "--tail", "-1")]
+    [InlineData("logs", "shop", "--tail", "4294968000")]
+    [InlineData("start", "shop", "--timeout", "-1", "--json")]
+    [InlineData("restart", "shop", "--timeout", "86401", "--json")]
+    [InlineData("up", "shop", "--timeout", "2147483647", "--json")]
+    [InlineData("wait", "shop", "--timeout", "-30", "--json")]
+    public async Task A_number_out_of_range_is_a_usage_error_before_anything_runs(params string[] args)
+    {
+        ShopLog(Stamped(DateTimeOffset.UtcNow, "info: Shop.Web started"));
+
+        Assert.Equal(ExitCodes.Usage, await RunAsync(args));
+
+        // Said by the parser, on the real error stream: what it says is read from the parse.
+        Assert.Empty(_output.ToString());
+        using var context = new CliContext(() => throw new InvalidOperationException("Not run."), _consoles.Console(), _output);
+        Assert.Contains(CliApp.Build(context).Parse(args).Errors, e => e.Message.Contains(args[2], StringComparison.Ordinal));
     }
 
     [Fact]
@@ -778,6 +875,73 @@ public sealed class CliTests : IDisposable
         JsonElement result = OnlyResult(Document());
         Assert.Equal(("restart", "timed-out"), (result.GetProperty("action").GetString(), result.GetProperty("outcome").GetString()));
         Assert.Contains("after 0 s", result.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Tidy_counts_a_record_whose_supervisor_s_pid_another_process_took_as_gone()
+    {
+        // The record's supervisor was 77; a process started an hour after it has that pid now.
+        DateTime then = DateTime.Now.AddHours(-2);
+        new RunStateStore(_paths.StateDir).Save(new RunState {
+            Id = RunStateStore.IdFor("shop"),
+            Name = "shop",
+            WorkingDirectory = _temp.PathTo("code"),
+            Log = Path.Combine(_paths.LogDir, "shop.log"),
+            ErrorLog = Path.Combine(_paths.LogDir, "shop.err.log"),
+            SupervisorPid = 77,
+            Started = then,
+        });
+        _processes.Add(77, @"C:\Windows\notepad.exe", "notepad.exe", started: then.AddHours(1));
+        _killer.Running.Add(77);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("tidy", "--dry-run"));
+
+        Assert.Contains("Would remove 1 record of hosts that are no longer running.", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_restart_whose_stop_failed_reports_still_running_as_stop_does()
+    {
+        RunShop();
+        _killer.Unkillable.Add(41);
+
+        Assert.Equal(ExitCodes.Failed, await RunAsync("restart", "shop", "--json"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal(("restart", "still-running"), (result.GetProperty("action").GetString(), result.GetProperty("outcome").GetString()));
+        Assert.Equal(41, result.GetProperty("pid").GetInt32());
+        Assert.False(Document().TryGetProperty("error", out _));
+        Assert.DoesNotContain("Starting shop", _screen.ToString());   // not started again
+
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Failed, await RunAsync("stop", "shop", "--json"));
+        Assert.Equal("still-running", OnlyResult(Document()).GetProperty("outcome").GetString());
+    }
+
+    [Theory]
+    [InlineData("Shop.Web")]        // the name it was started under
+    [InlineData("shop/Shop.Web")]   // the catalog's name for its project
+    [InlineData("Shop.W")]          // the start of a name, as stop takes it
+    public async Task Wait_for_a_run_on_its_way_finds_it_by_any_name_stop_would_take(string name)
+    {
+        // Its supervisor runs and has written its record; its dotnet run and app come a moment later.
+        RunState state = StartedByPathAndNamedOtherwiseSince(app: false);
+        _processes.Processes.Remove(91);
+        _killer.Running.Remove(91);
+        _probe = new FakeHealthProbe();
+        Task arriving = Task.Run(async () => {
+            await Task.Delay(1000);
+            _processes.Add(91, @"C:\dotnet\dotnet.exe", $"dotnet run --project {state.Project}", parent: 90);
+            _processes.Add(92, _shopApp, "Shop.Web.exe", parent: 91);
+            _ports.Open.Add(new Listener(92, 7811, "127.0.0.1"));
+            _killer.Running.UnionWith([91, 92]);
+        });
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("wait", name, "--json"));
+        await arriving;
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal(("Shop.Web", "ready"), (result.GetProperty("name").GetString(), result.GetProperty("outcome").GetString()));
     }
 
     [Fact]

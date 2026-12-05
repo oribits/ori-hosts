@@ -57,7 +57,9 @@ Commit it with the repository, so that every clone and every agent gets it. Runn
 section that says the same is left alone, and one written by an older `orihosts` is replaced. If you edit the text
 between the markers, the next run refuses the file with exit code `3` and writes nothing; `--force` replaces the
 section, and only the section. Add a note of your own outside the markers instead. `--dry-run` says what it would
-do to each file and prints the section. See [`init`](commands.md#init).
+do to each file and prints the section, and `--dry-run --force` what it would replace an edited section with. A
+file saved neither as UTF-8 nor as UTF-16 with a byte order mark is refused too, and nothing is written. See
+[`init`](commands.md#init).
 
 ## The guide the agent reads
 

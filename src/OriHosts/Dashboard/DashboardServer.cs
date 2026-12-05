@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -110,7 +109,7 @@ public sealed class DashboardServer : IAsyncDisposable
                 });
         }
 
-        app.MapGet("/api/version", context => Write(context, new VersionJson(Version()), Json.VersionJson));
+        app.MapGet("/api/version", context => Write(context, new VersionJson(CliApp.Version()), Json.VersionJson));
         app.MapGet(
             "/api/state",
             context => Guarded(
@@ -226,10 +225,11 @@ public sealed class DashboardServer : IAsyncDisposable
                 context,
                 async workspace => {
                     IReadOnlyList<LogFile> files = await LogFilesAsync(workspace, context);
-                    string? file = Pick(files, context.Request.Query["source"].ToString())?.Path;
+                    LogFile? file = Pick(files, context.Request.Query["source"].ToString());
                     int tail = int.TryParse(context.Request.Query["tail"], out int wanted) ? Math.Clamp(wanted, 1, 2000) : 200;
-                    IReadOnlyList<string> lines = file is null ? [] : [.. LogTailer.Tail(file, tail).Select(Shown)];
-                    await Write(context, new LogJson(file, lines, [.. files.Select(f => SourceName(f.Source)).Distinct()]), Json.LogJson);
+                    IReadOnlyList<string> lines =
+                        file is null ? [] : [.. LogTailer.Tail(file.Path, tail).Select(line => Shown(line, file.Source))];
+                    await Write(context, new LogJson(file?.Path, lines, [.. files.Select(f => f.Source.Name()).Distinct()]), Json.LogJson);
                 }));
 
         app.MapGet(
@@ -237,11 +237,11 @@ public sealed class DashboardServer : IAsyncDisposable
             context => Guarded(
                 context,
                 async workspace => {
-                    string file = Pick(await LogFilesAsync(workspace, context), context.Request.Query["source"].ToString())?.Path ??
+                    LogFile file = Pick(await LogFilesAsync(workspace, context), context.Request.Query["source"].ToString()) ??
                         throw new HostNotFoundException("No log found for that host.");
                     StartEvents(context);
-                    await foreach (string line in LogTailer.FollowAsync(file, 0, context.RequestAborted)) {
-                        await SendAsync(context, "line", JsonSerializer.Serialize(Shown(line), Json.String));
+                    await foreach (string line in LogTailer.FollowAsync(file.Path, 0, context.RequestAborted)) {
+                        await SendAsync(context, "line", JsonSerializer.Serialize(Shown(line, file.Source), Json.String));
                     }
                 }));
 
@@ -479,7 +479,7 @@ public sealed class DashboardServer : IAsyncDisposable
                             [.. entry.Profiles.Select(p => new ProfileJson(p.Name, p.Urls, p.Environment))],
                             entry.Ports,
                             [.. OrchardTenantReader.Read(entry.ProjectDir).Select(d => new DatabaseJson(d.Tenant, d.Provider, d.Database))],
-                            [.. logs.Select(l => new LogFileJson(l.Path, SourceName(l.Source), l.LastWrite))],
+                            [.. logs.Select(l => new LogFileJson(l.Path, l.Source.Name(), l.LastWrite))],
                             entry.Settings?.Key,
                             entry.Settings?.ConfigFile,
                             [.. running.Select(h => h.Pid)],
@@ -542,12 +542,14 @@ public sealed class DashboardServer : IAsyncDisposable
                     entry.ProjectDir,
                     TimeSpan.FromMinutes(10)));
                 if (!result.Succeeded) {
-                    string? error = BuildDiagnostics.Errors((result.Output + "\n" + result.Error).Split('\n'))
+                    // Each line masked before it is read, as the command line's build does: a secret is masked where the
+                    // whole line shows it, whatever part of the line the error then keeps (message, file, project).
+                    IEnumerable<string> masked =
+                        (result.Output + "\n" + result.Error).Split('\n').Select(line => Redactor.Redact(line).Value);
+                    string? error = BuildDiagnostics.Errors(masked)
                         .FirstOrDefault()?
                         .ToString();
-                    Note(
-                        $"{entry.Name} did not build{(error is null ? $" (exit {result.ExitCode})" : $": {Redactor.Redact(error).Value}")}",
-                        "error");
+                    Note($"{entry.Name} did not build{(error is null ? $" (exit {result.ExitCode})" : $": {error}")}", "error");
                     return;
                 }
 
@@ -561,10 +563,6 @@ public sealed class DashboardServer : IAsyncDisposable
             Interlocked.Exchange(ref _building, 0);
         }
     }
-
-    private static string Version() =>
-        typeof(DashboardServer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ??
-        "0.0.0";
 
     private static bool Flag(HttpContext context, string name) =>
         context.Request.Query.TryGetValue(name, out StringValues value) && value != "false" && value != "0";
@@ -645,14 +643,11 @@ public sealed class DashboardServer : IAsyncDisposable
         _ => files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault(),
     };
 
-    /// <summary>A log line as the page shows it: without the time the supervisor put before it, masked.</summary>
-    private static string Shown(string line) => Redactor.Redact(LogLine.Parse(line).Text).Value;
-
-    private static string SourceName(LogSource source) => source switch {
-        LogSource.CapturedErrors => "errors",
-        LogSource.App => "app",
-        _ => "output",
-    };
+    /// <summary>
+    /// A log line as the page shows it, masked: a captured log's without the time the supervisor put before it, an app's
+    /// own as the app wrote it.
+    /// </summary>
+    private static string Shown(string line, LogSource source) => Redactor.Redact(LogLine.Parse(line, source).Text).Value;
 
     /// <summary>The dashboard acts on protected hosts only when the user config allows it and the page asked for it.</summary>
     private static bool MayForce(HostWorkspace workspace, bool asked) => asked && workspace.Config.Dashboard.AllowForce;
@@ -731,8 +726,8 @@ public sealed class DashboardServer : IAsyncDisposable
 
                 Note($"Starting {entry.Name}.");
                 StartupResult result = await lifecycle.WaitAsync(
-                    lifecycle.Launch(preparation),
-                    TimeSpan.FromSeconds(workspace.Config.Start.TimeoutSec));
+                    WaitTarget.From(lifecycle.Launch(preparation)),
+                    new WaitOptions(TimeSpan.FromSeconds(workspace.Config.Start.TimeoutSec)));
                 if (result.Outcome is not (StartupOutcome.Up or StartupOutcome.Running)) {
                     var rest = keys.SkipWhile(k => k != key).Skip(1).ToList();
                     Note(

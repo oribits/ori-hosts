@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using OriHosts.Catalog;
 using OriHosts.Discovery;
+using OriHosts.Launch;
 using OriHosts.Logs;
 using OriHosts.Security;
 using OriHosts.State;
@@ -34,13 +35,16 @@ internal static class LogsCommand
         bool Timestamps,
         bool Json);
 
-    public static Command Create(CliContext context)
+    public static void AddTo(RootCommand root, CliContext context) => root.Subcommands.Add(Create(context));
+
+    private static Command Create(CliContext context)
     {
         var name = new Argument<string>("name") { Description = "The host whose output to show." };
         var tail = new Option<int>("--tail") {
             Description = "How many lines from the end; with --since, the most to show (default 1000), the newest kept.",
             DefaultValueFactory = _ => 40,
         };
+        tail.Within(0, OptionLimits.MaxLines, "a number of lines");
         var follow = new Option<bool>("--follow") { Description = "Keep reading as it grows; Ctrl+C ends." };
         var app = new Option<bool>("--app") { Description = "The app's own newest log file, not the captured output." };
         var errors = new Option<bool>("--errors") { Description = "Only what the host wrote to its error stream." };
@@ -55,6 +59,7 @@ internal static class LogsCommand
             HelpName = "regex",
         };
         var forSeconds = new Option<int?>("--for") { Description = "Follow for this many seconds, then end.", HelpName = "sec" };
+        forSeconds.Within(1, OptionLimits.MaxSeconds, "a number of seconds");
         var timestamps = new Option<bool>("--timestamps") { Description = "Put the local time each line was written before it." };
         var json = new Option<bool>("--json") {
             Description = "Write one JSON document; a follow needs an end (--for or --until-match).",
@@ -102,10 +107,6 @@ internal static class LogsCommand
             catch (Exception e) when (e is ArgumentException or NotSupportedException) {
                 throw new CliException($"--until-match: '{text}' is not a pattern this tool can use. {e.Message}", ExitCodes.Usage);
             }
-        }
-
-        if (request.ForSeconds is <= 0) {
-            throw new CliException("--for wants a number of seconds above 0.", ExitCodes.Usage);
         }
 
         LogSince? since = null;
@@ -157,7 +158,7 @@ internal static class LogsCommand
             back = ReadSince(context, file, captured, from, max, request.Tail, out truncated, out honoured, out end);
         }
         else {
-            back = [.. LogLine.ParseAll(LogTailer.Tail(file.Path, request.Tail, out end))];
+            back = Lines(file, LogTailer.Tail(file.Path, request.Tail, out end));
         }
 
         bool timed = honoured || back.Any(line => line.Time is not null);
@@ -192,7 +193,7 @@ internal static class LogsCommand
             if (request.Json) {
                 JsonOutput.Write(
                     context.Output,
-                    new LogsJson(file.Path, SourceName(file.Source), shown, truncated, timed, first, last, matched));
+                    new LogsJson(file.Path, file.Source.Name(), shown, truncated, timed, first, last, matched));
             }
 
             return exitCode;
@@ -220,18 +221,28 @@ internal static class LogsCommand
             stop.CancelAfter(span);
         }
 
-        // A host orihosts started: when its supervisor ends before the line shows, the line will not come.
+        // A run orihosts started: when its supervisor ends before the line shows, the line will not come; when it ended
+        // before the follow began, the lines read are all there will be. A log of no run of orihosts is followed for the
+        // whole time.
         bool ended = false;
         Task watching = Task.CompletedTask;
         string id = run?.Id ?? RunStateStore.IdFor(hostName);
-        if (pattern is not null && file.Source != LogSource.App && LiveSupervisor(workspace, id) is not null) {
+        bool ofRun = pattern is not null &&
+            file.Source != LogSource.App &&
+            (workspace.States.Get(id) is not null || File.Exists(LaunchPlanFile.PathFor(workspace.Paths.StateDir, id)));
+        if (ofRun && !Goes(workspace, id)) {
+            // A moment to read what it wrote after the lines above, and no more.
+            ended = true;
+            stop.CancelAfter(TimeSpan.FromMilliseconds(300));
+        }
+        else if (ofRun) {
             watching = WatchSupervisorAsync(workspace, id, () => ended = true, stop);
         }
 
         DateTimeOffset? lastTime = back.Count > 0 ? back[^1].Time : null;
         try {
             await foreach (string written in LogTailer.FollowFromAsync(file.Path, end, stop.Token)) {
-                LogLine line = LogLine.Parse(written);
+                LogLine line = LogLine.Parse(written, file.Source);
                 if (line.Time is null) {
                     line = line with { Time = lastTime };
                 }
@@ -244,8 +255,8 @@ internal static class LogsCommand
                 }
             }
         }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) {
-            // The time ran out, or the supervisor ended.
+        catch (OperationCanceledException) {
+            // The time ran out, the supervisor ended, or Ctrl+C: said below, the same wherever the follow was.
         }
 
         await stop.CancelAsync();
@@ -264,7 +275,7 @@ internal static class LogsCommand
         }
 
         if (ended) {
-            context.Error($"{hostName} ended before a line matched '{pattern}'.");
+            context.Error($"{hostName} ended before a line matched '{pattern}': the run orihosts started is over.");
             return Finish(ExitCodes.Failed);
         }
 
@@ -290,9 +301,9 @@ internal static class LogsCommand
     {
         truncated = false;
         honoured = false;
-        IReadOnlyList<LogLine> Tail(out long tailEnd) => [.. LogLine.ParseAll(LogTailer.Tail(file.Path, tail, out tailEnd))];
+        IReadOnlyList<LogLine> Tail(out long tailEnd) => Lines(file, LogTailer.Tail(file.Path, tail, out tailEnd));
 
-        if (!LogTailer.IsTimed(file.Path)) {
+        if (file.Source == LogSource.App || !LogTailer.IsTimed(file.Path)) {
             context.Warn(
                 "This log has no times (an app's own log, or one an older orihosts wrote), so --since cannot be honoured: " +
                 $"showing the last {tail} lines.");
@@ -322,29 +333,36 @@ internal static class LogsCommand
             LogTailer.SinceMarker(file.Path, marker, max, out truncated, out end)!;
     }
 
-    /// <summary>The pid of the live supervisor of the run with this record id; null when there is none.</summary>
-    private static int? LiveSupervisor(HostWorkspace workspace, string id) =>
-        workspace.States.Get(id) is { Exited: false } state && workspace.Killer.IsRunning(state.SupervisorPid) ?
-            state.SupervisorPid :
-            null;
+    /// <summary>The lines of a log as read: a captured log's split from their stamps, an app's own kept whole.</summary>
+    private static IReadOnlyList<LogLine> Lines(LogFile file, IEnumerable<string> lines) =>
+        file.Source == LogSource.App ? [.. lines.Select(line => LogLine.Parse(line, LogSource.App))] : [.. LogLine.ParseAll(lines)];
 
-    /// <summary>Ends the follow when the host's supervisor ends, after a moment for its last lines to be read.</summary>
+    /// <summary>
+    /// Whether the run with this record id goes on: its plan waits for its supervisor, or its record says the run has
+    /// not ended and its supervisor runs (<see cref="RunLiveness"/>, which tells a pid taken by another process apart).
+    /// </summary>
+    private static bool Goes(HostWorkspace workspace, string id) =>
+        File.Exists(LaunchPlanFile.PathFor(workspace.Paths.StateDir, id)) ||
+        (workspace.States.Get(id) is { } state && RunLiveness.Runs(state, workspace.Killer.IsRunning, workspace.Processes.Snapshot()));
+
+    /// <summary>
+    /// Ends the follow when the host's run ends, after a moment for its last lines to be read. A run seen to end is
+    /// looked at once more then, so that the moment between its plan being taken and its record written does not count.
+    /// </summary>
     private static async Task WatchSupervisorAsync(HostWorkspace workspace, string id, Action ended, CancellationTokenSource stop)
     {
         while (!stop.IsCancellationRequested) {
             await Task.Delay(500, stop.Token).ConfigureAwait(false);
-            if (LiveSupervisor(workspace, id) is null) {
+            if (Goes(workspace, id)) {
+                continue;
+            }
+
+            await Task.Delay(1000, stop.Token).ConfigureAwait(false);
+            if (!Goes(workspace, id)) {
                 ended();
-                await Task.Delay(1000, stop.Token).ConfigureAwait(false);
                 await stop.CancelAsync().ConfigureAwait(false);
                 return;
             }
         }
     }
-
-    private static string SourceName(LogSource source) => source switch {
-        LogSource.CapturedErrors => "errors",
-        LogSource.App => "app",
-        _ => "output",
-    };
 }

@@ -61,6 +61,13 @@ public readonly record struct LogLine(DateTimeOffset? Time, string Text, LogMark
     }
 
     /// <summary>
+    /// A line of a log of this source. Only a captured log has the supervisor's stamps; an app's own log is the app's,
+    /// and a time at the start of its line, even one written the way the supervisor writes it, is part of its text.
+    /// </summary>
+    public static LogLine Parse(string line, LogSource source) =>
+        source == LogSource.App ? new LogLine(null, line, LogMarker.None) : Parse(line);
+
+    /// <summary>
     /// The lines in order, a line with no stamp of its own taking the time of the stamped line before it. The
     /// supervisor stamps every line, but a log an older one began may go on with stamped lines when a reader kept it
     /// from being moved aside.

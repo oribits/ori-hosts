@@ -140,13 +140,20 @@ they would otherwise print as they go ("Starting…", the phases) goes to standa
 | `build-failed` | start, restart, wait: it ended without starting and its log holds build errors, or under watch its build failed and `dotnet watch` waits for a fix | `1` |
 | `unhealthy` | start, restart, wait with `--healthy`: it answered with server errors (500 or above) until the time ran out; it keeps running | `1` |
 | `not-running` | wait: nothing to wait for | `1` |
-| `still-running` | stop: it was still running afterwards | `1` |
+| `still-running` | stop, restart: it was still running afterwards; a restart then does not start it again | `1` |
 | `refused` | start, restart, stop: a protected host without `--force`, a port already taken, a guard said no | `3` |
 | `timed-out` | start, restart, wait: still starting when the wait ended; it keeps going | `4` |
 
 With `--dry-run` the results carry `"dryRun": true` and the outcome the command would aim for, and nothing is done.
 A command line that cannot be read is reported before any command runs, as plain text on standard error with exit
-code `2`, and standard output stays empty.
+code `2`, and standard output stays empty. So is a number out of range: `--timeout` takes 0 to 86400 seconds,
+`logs --for` 1 to 86400, `logs --tail` 0 to 1000000.
+
+Ctrl+C ends a command where it is: a wait stops waiting, a build that runs is ended, and the document says
+`interrupted` with exit code `1`; hosts that were started keep running. A command that does not end within ten
+seconds of the Ctrl+C (a stop in the middle of ending a process tree) is ended with the process, and the document
+is written all the same, unless the command had written it already. Either way standard output holds one
+document.
 
 ### Exit codes
 
@@ -341,7 +348,7 @@ already ends the command at once: `orihosts logs shop --since rebuild --until-ma
 | Exit code | When |
 |---|---|
 | `0` | A line matched; or `--for` ran out and no `--until-match` was given. |
-| `1` | The host `orihosts` started ended before a line matched (not checked for `--app`). |
+| `1` | The run `orihosts` started ended before a line matched, or had ended already: then the command ends at once, after trying the lines from the `--since` point. Not checked for `--app`, or for a log of no run of `orihosts`, which is followed for the whole time. |
 | `2` | The pattern is not a regular expression the tool can use, `--since` cannot be read, or `--json` was given with a `-f` that has no end. |
 | `4` | The time ran out before a line matched. |
 
@@ -365,6 +372,12 @@ lines qualified than were kept. `timed` says whether the log has times; `false` 
 `from` and `to` are the times of the first and last line, and `matched` is there only with `--until-match`. A
 failure (no such host, no log yet, a bad option) is plain text on standard error with its exit code, and standard
 output stays empty.
+
+Ctrl+C ends `-f` with exit code `0`, wherever the follow was. It interrupts a follow that was to end by itself
+(`--for`, `--until-match`): exit code `1`, and with `--json` no document.
+
+Only a captured log has times of the supervisor's. The app's own log (`--app`) is shown as the app wrote it, a time
+at the start of its lines included, and is never read by time.
 
 ### watch
 
@@ -518,7 +531,8 @@ Waits for hosts that are already started, the way `start` waits: after a `start 
 host under watch. It starts nothing. Each host is waited for in turn, each with the whole timeout. With no name
 inside a repository it waits for the repository's hosts that are started; outside a repository it needs exactly one
 name (exit code `2` otherwise). A host started a moment ago is looked for during ten seconds before it counts as
-not running.
+not running; its name is read then as for a running host, as `stop` reads it: the name it was started under, the
+catalog's name for its project, or the start or a part of either.
 
 ```json
 {
@@ -682,7 +696,8 @@ orihosts build [<host|group>...] [options]
 
 Runs `dotnet build <project> -nologo` for each host, dependencies first, in the terminal. It stops at the first
 build that fails, with exit code `1`. With `--json` the build's output is captured instead of shown (each build may
-take up to 10 minutes), and a failed build's result lists the errors it found in it.
+take up to 10 minutes), and a failed build's result lists the errors it found in it. Ctrl+C ends the build that
+runs, and the command with exit code `1` (`interrupted`).
 
 ### init
 
@@ -735,7 +750,13 @@ host, and to use `orihosts` in place of `dotnet run` and `dotnet watch`. The fil
 - Run again, it leaves a section that says the same, and replaces one that an older `orihosts` wrote. A section
   edited by hand (its text no longer matches the `sha` in its first marker) or with damaged markers is refused
   with exit code `3`, and no file is written; `--force` replaces it, and only what lies between the markers.
-- `--dry-run` says what it would do to each file and prints the section.
+- A file is read as UTF-8, with or without a byte order mark, or as UTF-16 with one, and written back the same
+  way. A file in any other encoding (such as one saved in a Windows code page with an accented letter) is refused
+  with exit code `3`, and no file is written: save it as UTF-8 and run again.
+- Each file is opened for writing before any is written: a file that is read-only or locked stops the command
+  with exit code `1`, and no file is written.
+- `--dry-run` says what it would do to each file, a refusal included, and prints the section; it ends with the
+  exit code the run would have. With `--force` it shows what a section edited by hand would be replaced with.
 
 `--agent` with `--global`, `--solution`, `--root` or `--no-schema` stops with exit code `2`.
 

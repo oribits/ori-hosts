@@ -178,6 +178,13 @@ public sealed class HostWorkspace : IDisposable
     }
 
     /// <summary>
+    /// The names a typed name means among these, picked as <see cref="SelectRunning"/> picks hosts: a short name of this
+    /// repository's file, then the whole name, its start or a part of it. For runs that are not hosts yet.
+    /// </summary>
+    public IReadOnlyList<string> SelectNames(IEnumerable<string> names, string name) =>
+        NameMatcher.Select(names, ByShortName(name)?.Name ?? name, n => n, KnownNames());
+
+    /// <summary>
     /// The record of the run started under this very name, while it is kept: running, or ended and not yet cleared by
     /// the next start, stop or tidy. Null for any other name.
     /// </summary>

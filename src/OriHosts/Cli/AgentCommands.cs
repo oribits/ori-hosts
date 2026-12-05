@@ -1,5 +1,4 @@
 using System.CommandLine;
-using System.Reflection;
 using System.Text;
 
 namespace OriHosts.Cli;
@@ -45,15 +44,11 @@ public static class AgentCommands
             throw new InvalidOperationException("The agent guide is missing from this build.");
         using var reader = new StreamReader(stream, Encoding.UTF8);
         string text = reader.ReadToEnd().ReplaceLineEndings("\n")
-            .Replace("{{version}}", Version(), StringComparison.Ordinal)
+            .Replace("{{version}}", CliApp.Version(), StringComparison.Ordinal)
             .Replace("{{commands}}", Commands(root), StringComparison.Ordinal)
             .Replace("{{exit-codes}}", ExitCodeTable(), StringComparison.Ordinal);
         return text.TrimEnd('\n').ReplaceLineEndings() + Environment.NewLine;
     }
-
-    private static string Version() =>
-        typeof(AgentCommands).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ??
-        "0.0.0";
 
     /// <summary>One item per command a person can see, as its help names and describes it, wrapped to the guide's width.</summary>
     private static string Commands(RootCommand root) =>

@@ -38,7 +38,35 @@ internal sealed partial class LaunchJsonContext : JsonSerializerContext;
 
 public static class LaunchPlanFile
 {
-    public static string PathFor(LaunchPlan plan) => Path.Combine(plan.StateDirectory, plan.Id + ".plan");
+    private const string Extension = ".plan";
+
+    public static string PathFor(LaunchPlan plan) => PathFor(plan.StateDirectory, plan.Id);
+
+    /// <summary>Where the plan of the run with this record id waits for its supervisor.</summary>
+    public static string PathFor(string stateDirectory, string id) => Path.Combine(stateDirectory, id + Extension);
+
+    /// <summary>
+    /// The plans that wait for their supervisor: runs started a moment ago, not hosts yet. A plan taken while it is read
+    /// is left out.
+    /// </summary>
+    public static IReadOnlyList<LaunchPlan> Waiting(string stateDirectory)
+    {
+        if (!Directory.Exists(stateDirectory)) {
+            return [];
+        }
+
+        var plans = new List<LaunchPlan>();
+        foreach (string file in Directory.EnumerateFiles(stateDirectory, "*" + Extension)) {
+            try {
+                plans.Add(Read(file));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException) {
+                // Taken by its supervisor, or half written: the record says the rest.
+            }
+        }
+
+        return plans;
+    }
 
     public static string Write(LaunchPlan plan)
     {

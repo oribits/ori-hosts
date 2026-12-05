@@ -47,12 +47,40 @@ public sealed partial class AgentTests : IDisposable
         string guide = await GuideAsync();
         RootCommand root = Tree();
 
-        List<string> lines = [.. CommandLines(guide), .. CodeSpans(AgentCommands.SectionBody)];
-        List<string> problems = [.. lines.SelectMany(line => Problems(root, line))];
+        List<string> lines = [.. CommandLines(guide)];
 
         Assert.True(lines.Count > 20, $"Only {lines.Count} command lines were found in the guide.");
         Assert.Contains(lines, line => line.StartsWith("orihosts logs <name> --since", StringComparison.Ordinal));
-        Assert.Empty(problems);
+        Assert.Empty(GuideProblems(root, guide));
+        Assert.Empty(GuideProblems(root, AgentCommands.SectionBody));
+    }
+
+    [Theory]
+    [InlineData("Start it: `orihosts strat shop --json`.", "No command 'strat'")]
+    [InlineData("```text\norihosts list --jsno\n```", "'list' has no option '--jsno'")]
+    [InlineData("See `orihosts config shwo --user`.", "'config' has no command 'shwo'")]
+    [InlineData("```text\norihosts logs <name> --since start   # its output\nnpm start\n```", "Not an orihosts command: npm start")]
+    public void The_guide_check_reports_what_the_tool_does_not_have(string guide, string problem)
+    {
+        RootCommand root = Tree();
+
+        Assert.Contains(GuideProblems(root, guide), p => p.StartsWith(problem, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_guide_check_takes_what_the_tool_has()
+    {
+        const string Guide = """
+            Run `orihosts config show --user`, then:
+
+            ```text
+            orihosts start <name> --json --healthy   # waits until it answers
+            orihosts logs <name> --since start --until-match "Now listening"
+            orihosts stop <name> --json
+            ```
+            """;
+
+        Assert.Empty(GuideProblems(Tree(), Guide));
     }
 
     [Fact]
@@ -131,6 +159,10 @@ public sealed partial class AgentTests : IDisposable
     private static IEnumerable<string> CodeSpans(string text) =>
         CodeSpan().Matches(text).Select(m => m.Groups[1].Value);
 
+    /// <summary>What is wrong with the command lines of a Markdown text, one sentence each; none when all are right.</summary>
+    private static List<string> GuideProblems(RootCommand root, string markdown) =>
+        [.. CommandLines(markdown).SelectMany(line => Problems(root, line))];
+
     /// <summary>What is wrong with one command line: a command, subcommand or option the tool does not have.</summary>
     private static IEnumerable<string> Problems(RootCommand root, string line)
     {
@@ -153,6 +185,12 @@ public sealed partial class AgentTests : IDisposable
                 Command? next = command.Subcommands.FirstOrDefault(c => c.Name == token || c.Aliases.Contains(token));
                 if (next is null && command == root) {
                     yield return $"No command '{token}': {line}";
+                    yield break;
+                }
+
+                // A group of commands that takes no value of its own (config) has nothing else a word could be.
+                if (next is null && command.Subcommands.Count > 0 && command.Arguments.Count == 0) {
+                    yield return $"'{command.Name}' has no command '{token}': {line}";
                     yield break;
                 }
 

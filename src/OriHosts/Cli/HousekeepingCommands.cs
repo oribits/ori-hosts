@@ -6,6 +6,7 @@ using OriHosts.Doctor;
 using OriHosts.Housekeeping;
 using OriHosts.Monitoring;
 using OriHosts.Platform;
+using OriHosts.State;
 using Spectre.Console;
 
 namespace OriHosts.Cli;
@@ -65,7 +66,8 @@ public static class HousekeepingCommands
         command.SetAction((parse, _) => context.RunAsync(() => {
             bool dryRun = parse.GetValue(DryRun);
             HostWorkspace workspace = context.Workspace;
-            int stale = workspace.States.All().Count(s => s.Exited || !workspace.Killer.IsRunning(s.SupervisorPid));
+            IReadOnlyDictionary<int, ProcessInfo> processes = workspace.Processes.Snapshot();
+            int stale = workspace.States.All().Count(s => !RunLiveness.Runs(s, workspace.Killer.IsRunning, processes));
             if (stale > 0) {
                 string verb = dryRun ? "Would remove" : "Removed";
                 int removed = dryRun ? stale : context.Lifecycle.Prune();

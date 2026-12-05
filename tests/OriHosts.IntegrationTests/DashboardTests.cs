@@ -404,6 +404,19 @@ public sealed class DashboardTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_app_s_own_log_keeps_the_times_it_wrote()
+    {
+        _temp.Write(
+            Path.Combine("code", "shop", "App_Data", "logs", "shop-20261205.log"),
+            "2026-12-05T10:00:00.000Z info: Shop.Web started\n");
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/logs?name=shop&source=app"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"lines\":[\"2026-12-05T10:00:00.000Z info: Shop.Web started\"]", body);
+    }
+
+    [Fact]
     public async Task The_log_of_a_host_the_catalog_names_otherwise_since_it_started_is_its_run_s_by_either_name()
     {
         // shop's app (41), started by path as Shop.Web under its supervisor (90) and dotnet run (91), before the
