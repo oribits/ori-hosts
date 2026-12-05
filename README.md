@@ -7,6 +7,9 @@ It needs no changes to your apps and no orchestrator project. It reads what is a
 files, `launchSettings.json`, the process table and the listening ports. A repository can add an `orihosts.json` to
 declare its hosts, their order and their health checks.
 
+A coding agent can drive it too: the commands answer with JSON and exit codes, and the tool carries the guide
+the agent reads. See [With a coding agent](#with-a-coding-agent).
+
 ```
 orihosts                 running hosts, with health
 orihosts up              start this repository's hosts, dependencies first
@@ -173,13 +176,14 @@ projects, such as which host depends on which: it prints those as notes and leav
 | `list` (`ls`, `ps`, `status`) | Running hosts: health, address, pid, uptime, memory. `--all` adds every other .NET app that listens on a port. `--json` for scripts: warnings and errors go to standard error. This is the default command. |
 | `info <name>` | One host or project: profiles, processes, build, repository, logs. `orihosts <name>` is the same. |
 | `catalog`, `scan` | The projects that can be started; search the roots for them again. |
-| `start <name>` | Start a project with no window, write its output to a log, wait until it answers. `--watch`, `--launch-profile`, `--no-build`, `--no-wait`, `--open`, `--timeout`, `--dry-run`. |
+| `start <name>` | Start a project with no window, write its output to a log, wait until it answers. `--watch`, `--launch-profile`, `--no-build`, `--no-wait`, `--healthy`, `--open`, `--timeout`, `--dry-run`. |
 | `stop <name>` (`kill`) | For a host orihosts started: send Ctrl+C, wait `stop.graceSec` (10 s), then end the process tree. Any other host, and any host with `--now`, is ended at once. `--id` and `--port` pick the host by pid or port, wherever it runs. |
 | `restart <name>` | Stop, then start with the same profile and watch mode. |
+| `wait [host\|group…]` | Wait for hosts that are already started, as `start` waits. Under watch, until a saved change is built and runs. `--healthy`, `--timeout`. |
 | `up [host\|group…]` | Start this repository's hosts in dependency order. No argument means all of them. |
 | `down [host\|group…]` | Stop them, dependants first. |
 | `build [host\|group…]` | `dotnet build` the projects behind them. |
-| `logs <name>` (`log`) | The last 40 lines of the captured output. `-f` follows, `--tail <n>`, `--errors`, `--app` for the app's own newest log file, `--raw` to show lines unmasked. |
+| `logs <name>` (`log`) | The last 40 lines of the captured output. `-f` follows, `--tail <n>`, `--since <when>` for the lines from a time, the last start or the last rebuild on, `--until-match <regex>` and `--for <sec>` for a follow that ends by itself, `--timestamps`, `--errors`, `--app` for the app's own newest log file, `--raw` to show lines unmasked. |
 | `killall` | Stop every host except the protected ones. |
 | `port <n>` | Who listens on a port, and which projects claim it. |
 | `newport` (`free`) | The next free block of ports for a new project. |
@@ -190,13 +194,14 @@ projects, such as which host depends on which: it prints those as notes and leav
 | `watch` | A live table of the running hosts. |
 | `dashboard` (`serve`) | The web dashboard. |
 | `ef <host> …` | `dotnet ef` for a host, guarded. See below. |
-| `init`, `config show\|validate\|schema\|path` | Write and inspect the config files. |
+| `init`, `config show\|validate\|schema\|path` | Write and inspect the config files. `init --agent` adds the section for coding agents to `CLAUDE.md` and `AGENTS.md`. |
+| `agent` | Print the guide for coding agents. |
 | `completion <pwsh\|bash\|zsh>` | Print a tab-completion script for the shell. |
 
 `start`, `stop`, `restart`, `up`, `down`, `build`, `killall`, `tidy`, `clean`, `init` and `ef` take `--dry-run`: they print what they would do and do nothing.
 
-`start`, `stop`, `restart`, `up`, `down` and `build` also take `--json`: standard output then holds one document
-with each host's outcome (`started`, `build-failed`, `skipped`, `stopped`, `built`, …), its address, log
+`start`, `stop`, `restart`, `up`, `down`, `build` and `wait` also take `--json`: standard output then holds one document
+with each host's outcome (`started`, `ready`, `build-failed`, `skipped`, `stopped`, `built`, …), its address, log
 and, for a failed start or build, the build errors with file and line. What they print as they go moves to
 standard error.
 
@@ -210,15 +215,37 @@ standard error.
 
 ## With a coding agent
 
+A coding agent such as Claude Code, or any agent that reads `AGENTS.md`, can run a repository's apps with orihosts
+instead of `dotnet run`. The hosts it starts outlive its shell call, are listed for you too, and keep a log. Set a
+repository up once:
+
 ```
-orihosts init --agent    # once per repository: points CLAUDE.md and AGENTS.md to the guide
+orihosts init --agent    # points CLAUDE.md and AGENTS.md to the guide
 orihosts agent           # the guide the agent reads, for the version installed
 ```
 
-A coding agent such as Claude Code then runs the repository's apps with orihosts instead of `dotnet run`: it
-starts a host and waits until it answers, reads the build errors and the log after each change, works on its own
-copy in a worktree, and stops what it started. See
-[Coding agents](https://oribits.github.io/ori-hosts/guide/coding-agents.html).
+What the agent then runs:
+
+```
+orihosts start api --watch --json --healthy    # start under watch, wait until it answers below 500
+orihosts wait api --healthy --json             # after a saved change: wait until the host runs it
+orihosts logs api --since rebuild              # what the last rebuild printed
+orihosts stop api --json                       # stop what it started
+```
+
+- **Results it can act on.** With `--json` a command writes one document: each host's outcome, address and log,
+  and for a build that failed the errors with file, line and code. The exit codes say the same.
+- **A wait that knows about your change.** Under watch, `wait` holds until `dotnet watch` has built or
+  hot-reloaded every file saved since its last build, and ends at once when the build fails.
+- **Logs by time.** Every captured line has its time: `--since 5m`, `--since start`, `--since rebuild`, and a
+  follow that ends by itself with `--until-match` or `--for`.
+- **Worktrees.** A copy of the repository in `.claude\worktrees\<tree>` gets hosts of its own, named
+  `<name>@<tree>`, with their own logs, next to the main checkout's.
+- **Your hosts stay yours.** A protected host is refused without `--force`, and the guide tells the agent to
+  stop only what it started.
+
+See [Coding agents](https://oribits.github.io/ori-hosts/guide/coding-agents.html) for the outcomes, the
+permission rule for Claude Code and what stays your job.
 
 ## Dashboard
 
