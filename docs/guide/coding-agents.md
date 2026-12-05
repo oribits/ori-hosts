@@ -4,6 +4,21 @@ A coding agent such as Claude Code, or any agent that reads `AGENTS.md`, can run
 way you do. It starts a host, waits until it answers, reads its log after a change, and stops it again, and the
 commands it needs answer with JSON and exit codes it can act on.
 
+## In short
+
+| Step | Who | Command |
+|---|---|---|
+| Point the repository's agent files to the guide, once | you | `orihosts init --agent` |
+| Read the guide, at the start of a session | the agent | `orihosts agent` |
+| See what can be started, and what runs | the agent | `orihosts catalog --json`, `orihosts list --json` |
+| Start a host and wait until it answers | the agent | `orihosts start <name> --json --healthy` |
+| Wait for a saved change to run, under watch | the agent | `orihosts wait <name> --healthy --json` |
+| Read what a start or a rebuild printed | the agent | `orihosts logs <name> --since start`, `--since rebuild` |
+| Stop what it started | the agent | `orihosts stop <name> --json` |
+
+The agent needs no server, plug-in or key for this: it runs the same `orihosts` you run, in its shell. You need
+`orihosts` 0.2.0 or later, installed as in [Getting started](getting-started.md).
+
 ## Why not `dotnet run`
 
 Left to itself, an agent runs `dotnet run` or `dotnet watch` in its own shell. That works badly:
@@ -136,6 +151,65 @@ orihosts stop api --json
 The outcomes, their exit codes and the fields of a result are in [JSON output](commands.md#json-output); the
 options are under [`start`](commands.md#start), [`wait`](commands.md#wait) and [`logs`](commands.md#logs).
 
+Without `--watch` the host keeps running the code it was started with. The agent then restarts it after a change,
+with the profile it had: `orihosts restart api --json --healthy`.
+
+## What a result says
+
+`start`, `restart`, `up`, `wait`, `stop`, `down` and `build` with `--json` write one document to standard output
+and nothing else. It holds the command's `exitCode` and one result per host, and each result has an `outcome`.
+These are the ones an agent meets most, and what the guide tells it to do:
+
+| Outcome | Exit code | What the agent does |
+|---|---|---|
+| `started`, `ready`, `already-running` | `0` | Uses the `url`. |
+| `build-failed`, `failed` | `1` | Fixes what `errors` lists (file, line, column, code, message); `logTail` has the last lines of output. Under watch it saves the fix and waits again; without watch it starts the host again. |
+| `unhealthy` | `1` | The host answers with server errors and keeps running: reads its log. |
+| `not-running` | `1` after `wait`, `0` after `stop` | Nothing of that name runs. |
+| `refused` | `3` | A port is taken (`port` names the holder, `hint` what to do), or the host is protected. It does not add `--force` by itself. |
+| `timed-out` | `4` | Still starting, and it keeps going: waits again, or reads its log. |
+| `skipped` | `0` | `up` did not try it, because a host before it did not come up. |
+
+A command that ends on a failure of its own, such as a name that matches nothing, adds an `error` with a `kind`
+and a `message`. A command line that cannot be read is the one case without a document: plain text on standard
+error and exit code `2`. Every outcome and field is in [JSON output](commands.md#json-output), and the codes in
+[Exit codes](commands.md#exit-codes).
+
+`--healthy` matters for an agent. Without it a host counts as up once it answers at all, an error page included;
+with it an answer of 500 or above is not ready, and a host that answers so until the time runs out is `unhealthy`.
+
+## A host that is still building
+
+A host started with `orihosts` is listed from the moment it is started, before its app is there. In
+`orihosts list --json` it then has `"pending": true` and one of these as `status`:
+
+| Status | Meaning |
+|---|---|
+| `building` | The `dotnet run` or `dotnet watch` still builds. |
+| `build failed` | Under watch, the build failed and `dotnet watch` waits for a fix. |
+| `waiting` | Under watch, the app ended and `dotnet watch` waits for a file to change. |
+
+A host under watch whose last change did not build keeps running the code from before it, and has
+`"lastBuildFailed": true`. So an agent that lists the hosts never takes old code that still answers for its
+change, and it can stop or restart a host that is stuck in a build. See [`list`](commands.md#list).
+
+## Reading the log
+
+Every line a host prints is kept with the time it was written, so the agent can ask for the part it needs and
+not the whole file:
+
+```text
+orihosts logs api --since start --json                       # every line since the last start
+orihosts logs api --since rebuild                            # what the last rebuild under watch printed
+orihosts logs api --since 5m                                 # the last five minutes
+orihosts logs api --errors                                   # only its error stream
+orihosts logs api --until-match "Now listening" --for 60     # follow until a line matches, 60 s at most
+```
+
+A follow with `--until-match` or `--for` ends by itself: exit code `0` when a line matched, `4` when the time ran
+out first, `1` when the host ended first. Lines that look like they hold a secret are masked, in the JSON too, so
+they do not reach the agent's context. See [`logs`](commands.md#logs).
+
 ## Worktrees
 
 An agent often works in a copy of the repository at `<repository>\.claude\worktrees\<tree>`. A project run from
@@ -168,3 +242,48 @@ The guide tells the agent to leave alone what it did not start, and some things 
   a value such as `"${SHOP_TOKEN}"` is read from the environment `orihosts` runs in, or set
   `"start": { "environment": "inherit" }` in the [user config](user-config.md#start). See
   [Repository config](repository-config.md#hosts).
+
+## Commands an agent should not run bare
+
+Some commands run until Ctrl+C or ask a question, and an agent's shell call would hang on them. The guide names
+them and what to use instead:
+
+| Command | Why | Instead |
+|---|---|---|
+| `orihosts watch`, `orihosts dashboard` | Run until Ctrl+C. | `orihosts list --json` |
+| `orihosts logs <name> -f` | Runs until Ctrl+C. | Add `--for <sec>` or `--until-match <regex>`. |
+| `orihosts killall` | Asks first, and stops your hosts too. | `orihosts stop <name> --json` |
+| `orihosts init --global` | Asks for folders. | Give `--root <folder>`. |
+
+## Let the agent run it without asking
+
+An agent asks before it runs a command it has no permission for. In Claude Code you can allow `orihosts` for a
+repository in `.claude/settings.json`, and keep the one command that stops everything behind a question:
+
+```json
+{
+  "permissions": {
+    "allow": [ "Bash(orihosts:*)" ],
+    "ask": [ "Bash(orihosts killall:*)" ]
+  }
+}
+```
+
+The rule allows every `orihosts` command line, `--force` included. Protection still holds without it: a
+protected host is refused unless the command line says `--force`, and the guide tells the agent to add that only
+when you asked.
+
+## See what the agent did
+
+The hosts an agent starts are ordinary hosts, so everything you already use shows them:
+
+- `orihosts` lists them with their health; a worktree copy has the kind `worktree` and a name ending in `@<tree>`.
+- `orihosts logs <name> --since start --timestamps` shows what a host printed, with the time of each line.
+- The [dashboard](dashboard.md) shows the same as it changes, and a host that is building or whose build failed.
+- `orihosts doctor` warns about hosts left running from a worktree.
+
+## After an update
+
+`dotnet tool update -g orihosts` is enough: the agent reads the guide of the installed version at its next
+session. Run `orihosts init --agent` again when you want the section in `CLAUDE.md` or `AGENTS.md` renewed: a
+section written by an older version is replaced, and one that says the same is left alone.
