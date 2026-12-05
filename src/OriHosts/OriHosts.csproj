@@ -16,11 +16,19 @@
     <Description>Manage local .NET app hosts: list, start, stop, inspect and watch console and web apps from one tool.</Description>
     <PackageTags>dotnet-tool;hosts;processes;dashboard;msbuild;efcore;developer-tools</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://oribits.github.io/ori-hosts/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/oribits/ori-hosts</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\..\artifacts</PackageOutputPath>
+
+    <!-- The package holds what the tool needs to run and nothing else: English messages only, no IIS file, no
+         static web assets list (the dashboard's files are embedded), no documentation files. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
   </PropertyGroup>
 
   <ItemGroup>
@@ -37,6 +45,7 @@
     <EmbeddedResource Include="Dashboard/Assets/*" LogicalName="dashboard/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="OriHosts.IntegrationTests" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../docs/images/icon.png" Pack="true" PackagePath="/" />
   </ItemGroup>
 
 </Project>
