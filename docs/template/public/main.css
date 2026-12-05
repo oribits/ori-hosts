@@ -1,0 +1,4 @@
+/* Room between the logo and the name in the top bar. */
+.navbar-brand img {
+  margin-right: .6rem;
+}

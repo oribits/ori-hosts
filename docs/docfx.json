@@ -12,7 +12,7 @@
       }
     ],
     "output": "_site",
-    "template": [ "default", "modern" ],
+    "template": [ "default", "modern", "template" ],
     "globalMetadata": {
       "_appName": "orihosts",
       "_appTitle": "orihosts",
