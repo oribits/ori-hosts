@@ -8,7 +8,12 @@ using OriHosts.Tools;
 
 namespace OriHosts.Cli;
 
-/// <summary>A running host as other programs see it. Every text field is already redacted.</summary>
+/// <summary>
+/// A running host as other programs see it. Every text field is already redacted. Watch: under dotnet watch, the phase
+/// (building, running, build-failed, waiting), absent without watch. Pending: true for a host this tool started that has
+/// no app yet (the pid is then its dotnet run or watch), absent otherwise. LastBuildFailed: true when, under watch, the
+/// last change did not build and the app runs the code from before it; absent otherwise.
+/// </summary>
 public sealed record HostJson(
     string Name,
     int Pid,
@@ -29,7 +34,10 @@ public sealed record HostJson(
     long MemoryMb,
     int Threads,
     HealthResult? Health,
-    string CommandLine)
+    string CommandLine,
+    string? Watch = null,
+    bool? Pending = null,
+    bool? LastBuildFailed = null)
 {
     public static HostJson From(RunningHost h) => new(
         h.Name,
@@ -51,7 +59,10 @@ public sealed record HostJson(
         h.MemoryMb,
         h.Threads,
         h.Health,
-        h.CommandLine.Value);
+        h.CommandLine.Value,
+        h.WatchPhase,
+        h.Pending ? true : null,
+        h.LastBuildFailed ? true : null);
 }
 
 public sealed record PortHolderJson(
@@ -78,9 +89,10 @@ public sealed record ActionErrorJson(string Kind, string Message);
 
 /// <summary>
 /// What happened to one host. Outcomes: start and restart give started, already-running, refused, failed,
-/// build-failed, timed-out, launched (--no-wait) or skipped (up, after an earlier host failed); stop gives stopped,
-/// not-running, refused or still-running; build gives built or failed. A dry run gives the outcome it would aim for.
-/// Every text field is already redacted.
+/// build-failed, unhealthy (--healthy), timed-out, launched (--no-wait) or skipped (up, after an earlier host failed);
+/// stop gives stopped, not-running, refused or still-running; build gives built or failed; wait gives ready, unhealthy,
+/// build-failed, timed-out, not-running or failed. A dry run gives the outcome it would aim for. Every text field is
+/// already redacted.
 /// </summary>
 public sealed record HostActionJson(
     string Name,
@@ -136,11 +148,15 @@ public static class ActionOutcomes
     public const string NotRunning = "not-running";
     public const string StillRunning = "still-running";
     public const string Built = "built";
+    public const string Ready = "ready";
 
     /// <summary>The exit code of a command that ended with this outcome: what it is when it is the only result.</summary>
-    public static int ExitCodeOf(string outcome) => outcome switch {
+    public static int ExitCodeOf(string outcome, string action = "") => outcome switch {
         Refused => ExitCodes.Refused,
         Failed or BuildFailed or Unhealthy or StillRunning => ExitCodes.Failed,
+
+        // Nothing to stop is no failure; nothing to wait for is.
+        NotRunning when action == "wait" => ExitCodes.Failed,
         TimedOut => ExitCodes.StillStarting,
         _ => ExitCodes.Ok,
     };

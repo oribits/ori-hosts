@@ -83,6 +83,34 @@ internal sealed class LongRunningCheck : ICheck
                 $"{h.Name} (pid {h.Pid}) has been up {DoctorRunner.Span(h.Uptime(context.Now)!.Value)}."));
 }
 
+/// <summary>
+/// A host under dotnet watch whose code did not build (with no app, or with an app on the code from before the change),
+/// or whose app ended and waits for a change. A pending host is not also an orphan launcher: its pid is a host's.
+/// </summary>
+internal sealed class WatchBuildCheck : ICheck
+{
+    public IEnumerable<Finding> Run(DoctorContext context)
+    {
+        foreach (RunningHost host in context.Hosts) {
+            string? said = host switch {
+                { Status: HostStatus.BuildFailed } =>
+                    "did not build under dotnet watch and no app runs; it waits for a fix.",
+                { LastBuildFailed: true } =>
+                    "runs, but its last change did not build: the app goes on with the code from before it.",
+                { Status: HostStatus.Waiting } =>
+                    "has no app: it ended, and dotnet watch waits for a file to change before it starts it again.",
+                _ => null,
+            };
+            if (said is not null) {
+                yield return new Finding(
+                    Section.Hosts,
+                    Severity.Warning,
+                    $"{host.Name} (pid {host.Pid}) {said} 'orihosts logs {host.Name}' shows why.");
+            }
+        }
+    }
+}
+
 /// <summary>A dotnet run or watch with no running app under it: building, or left behind.</summary>
 internal sealed class OrphanLauncherCheck : ICheck
 {

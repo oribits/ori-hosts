@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Io;
+using OriHosts.Launch;
 using OriHosts.Net;
 using OriHosts.Platform;
 using OriHosts.Security;
@@ -45,6 +46,8 @@ public sealed partial class HostDiscovery
             .ToList();
         ILookup<int, Listener> listeners = input.Listeners.ToLookup(l => l.Pid);
         var hosts = new List<RunningHost>();
+        IReadOnlyList<RunState> live = LiveStates(input);
+        var withApp = new HashSet<RunState>();
 
         foreach (ProcessInfo process in input.Processes.Values) {
             string? app = _identifier.AppPath(process);
@@ -55,6 +58,12 @@ public sealed partial class HostDiscovery
             // Another copy of the tool (a dashboard from another build or install) is not a host either.
             if (string.Equals(Path.GetFileNameWithoutExtension(app), "orihosts", StringComparison.OrdinalIgnoreCase)) {
                 continue;
+            }
+
+            // The record of the run it belongs to, when this tool started it: its app has come, whether listed or not.
+            RunState? state = StateOf(process, live, input.Processes);
+            if (state is not null) {
+                withApp.Add(state);
             }
 
             var ports = listeners[process.Pid].ToList();
@@ -68,10 +77,120 @@ public sealed partial class HostDiscovery
                 continue;
             }
 
-            hosts.Add(Describe(process, app, ports, guard, input));
+            hosts.Add(Describe(process, app, ports, guard, input, state));
         }
 
+        // A host this tool started whose app has not come yet (or, under watch, has gone): building, or waiting.
+        hosts.AddRange(live.Where(s => !withApp.Contains(s)).Select(s => Pending(s, input)));
+
         return [.. hosts.OrderBy(h => h.Name, StringComparer.OrdinalIgnoreCase).ThenBy(h => h.Pid)];
+    }
+
+    /// <summary>
+    /// The records of runs that go on: not ended, with their supervisor and the dotnet run or watch it started (its
+    /// child) both running. A pid given to another process since is told apart by its parent and its start time.
+    /// </summary>
+    private static IReadOnlyList<RunState> LiveStates(DiscoveryInput input) =>
+        [.. input.Started.Where(s =>
+            !s.Exited &&
+            s.ChildPid > 0 &&
+            input.Processes.TryGetValue(s.SupervisorPid, out ProcessInfo? supervisor) &&
+            input.Processes.TryGetValue(s.ChildPid, out ProcessInfo? child) &&
+            child.ParentPid == s.SupervisorPid &&
+            !(supervisor.Started > child.Started))];
+
+    /// <summary>The live record whose child is the process itself or above it; null for a process this tool did not start.</summary>
+    private static RunState? StateOf(ProcessInfo process, IReadOnlyList<RunState> live, IReadOnlyDictionary<int, ProcessInfo> processes)
+    {
+        if (live.Count == 0) {
+            return null;
+        }
+
+        ProcessInfo current = process;
+        for (int depth = 0; depth < 8; depth++) {
+            if (live.FirstOrDefault(s => s.ChildPid == current.Pid) is { } state) {
+                return state;
+            }
+
+            // A parent that started after its child is a different process that reused the pid.
+            if (!processes.TryGetValue(current.ParentPid, out ProcessInfo? parent) || parent.Started > current.Started) {
+                return null;
+            }
+
+            current = parent;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The watch phase of a running app, from its record; null without watch. A record that says building (or waiting)
+    /// from before the app started is out of date: the app is what that build made. A record with no phase (from an
+    /// older supervisor) says the app runs.
+    /// </summary>
+    private static string? PhaseOf(RunState state, DateTime? appStarted)
+    {
+        if (!state.Watch) {
+            return null;
+        }
+
+        string phase = state.Phase ?? WatchPhase.Running;
+        bool stale = phase is WatchPhase.Building or WatchPhase.Waiting &&
+            appStarted is { } started &&
+            state.PhaseAt is { } at &&
+            started > at.LocalDateTime;
+        return stale ? WatchPhase.Running : phase;
+    }
+
+    /// <summary>
+    /// A host this tool started that has no app: described from its record and the dotnet run or watch its supervisor
+    /// started, whose pid it takes. A record with no phase (an older supervisor) reads as building, never as failed.
+    /// </summary>
+    private static RunningHost Pending(RunState state, DiscoveryInput input)
+    {
+        ProcessInfo child = input.Processes[state.ChildPid];
+        ProtectedHostConfig? guard = state.Project is null ?
+            input.Config.Protected.FirstOrDefault(p => string.Equals(p.Name, state.Name, StringComparison.OrdinalIgnoreCase)) :
+            null;
+        HostKind kind = guard is not null ? HostKind.Protected : HostKind.Dev;
+        CatalogEntry? entry = null;
+        if (state.Project is { } project) {
+            if (WorktreeLocation.TryParse(project, out string repo, out string tree, out _)) {
+                kind = HostKind.Worktree;
+                entry = WorktreeEntry(project, repo, tree, input);
+            }
+            else {
+                entry = input.Catalog.FirstOrDefault(e => PathUtil.SamePath(e.ProjectFile, project)) ??
+                    (File.Exists(project) ? ProjectReader.Read(project) with { Name = state.Name } : null);
+            }
+        }
+
+        string? phase = state.Watch ? state.Phase ?? WatchPhase.Building : null;
+        return new RunningHost {
+            Name = state.Name,
+            Pid = child.Pid,
+            Kind = kind,
+            App = state.Project ?? state.WorkingDirectory,
+            Guard = guard,
+            Listed = entry is not null,
+            Entry = entry,
+            Profile = state.Profile,
+            Launcher = new Launcher(null, DotNetAppIdentifier.LauncherKind(child) ?? Path.GetFileNameWithoutExtension(child.Name)),
+            CommandLine = Redactor.Redact(child.RawCommandLine),
+            Started = child.Started,
+            MemoryMb = (long)Math.Round(child.WorkingSetBytes / 1048576.0),
+            Threads = child.Threads,
+            Handles = child.Handles,
+            CpuTime = child.CpuTime,
+            Pending = true,
+            SupervisorPid = state.SupervisorPid,
+            WatchPhase = phase,
+            Status = phase switch {
+                WatchPhase.BuildFailed => HostStatus.BuildFailed,
+                WatchPhase.Waiting => HostStatus.Waiting,
+                _ => HostStatus.Building,
+            },
+        };
     }
 
     /// <summary>The command line of any process in the snapshot, masked for showing.</summary>
@@ -98,7 +217,8 @@ public sealed partial class HostDiscovery
         string app,
         List<Listener> ports,
         ProtectedHostConfig? guard,
-        DiscoveryInput input)
+        DiscoveryInput input,
+        RunState? run)
     {
         var portNumbers = ports.Select(p => p.Port).Distinct().Order().ToList();
         string name = Path.GetFileNameWithoutExtension(app);
@@ -174,6 +294,9 @@ public sealed partial class HostDiscovery
             Threads = process.Threads,
             Handles = process.Handles,
             CpuTime = process.CpuTime,
+            SupervisorPid = run?.SupervisorPid,
+            WatchPhase = run is null ? null : PhaseOf(run, process.Started),
+            LastBuildFailed = run is { Watch: true, LastBuildFailed: true },
         };
     }
 

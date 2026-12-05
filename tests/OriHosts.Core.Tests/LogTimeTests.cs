@@ -1,5 +1,6 @@
 using OriHosts.Launch;
 using OriHosts.Logs;
+using OriHosts.Tools;
 
 namespace OriHosts.Core.Tests;
 
@@ -211,6 +212,7 @@ public class WatchOutputTests
     [InlineData("dotnet watch 🔥 Hot reload session started.", WatchEvent.Started)]
     [InlineData("dotnet watch ⌚ [Shop.Web (net10.0)] Restarted", WatchEvent.Started)]
     [InlineData("dotnet watch : Started", WatchEvent.Started)]
+    [InlineData("dotnet watch ⌚ No managed code changes to apply.", WatchEvent.Started)]
     [InlineData("dotnet watch ⌚ Waiting for changes", null)]
     [InlineData("dotnet watch ⌚ [Shop.Web (net10.0)] Exited", null)]
     [InlineData("dotnet watch 🔥 Restart is needed to apply the changes.", null)]
@@ -245,5 +247,50 @@ public class WatchOutputTests
         ];
 
         Assert.Equal([2, 6, 10], lines.Index().Where(l => detector.BeginsRebuild(l.Item)).Select(l => l.Index));
+    }
+
+    [Fact]
+    public void The_phase_follows_what_dotnet_watch_says()
+    {
+        // As SDK 11.0.100 writes it: the build's own output, then watch's lines; a successful start says nothing.
+        (string Line, string Phase, bool Failed)[] steps = [
+            ("dotnet watch 🔥 Hot reload enabled. For a list of supported edits, see https://aka.ms/dotnet/hot-reload.", "building", false),
+            ("  Determining projects to restore...", "building", false),
+            (@"D:\x\shop\Program.cs(1,38): error CS1003: Syntax error, ',' expected [D:\x\shop\Shop.Web.csproj]", "building", false),
+            ("dotnet watch ⌚ Fix the error to continue or press Ctrl+C to exit.", "build-failed", false),
+            ("  Determining projects to restore...", "building", false),            // the fix: a build with no line of its own
+            ("dotnet watch ⌚ Waiting for changes", "building", false),
+            ("dotnet watch ⌚ File updated: .\\Program.cs", "building", false),
+            ("dotnet watch 🔥 C# and Razor changes applied in 377ms.", "running", false),
+            ("dotnet watch ⌚ File updated: .\\Program.cs", "building", false),
+            ("dotnet watch 🔥 Unable to apply changes due to compilation errors.", "running", true),   // the app goes on
+            (@"dotnet watch ❌ D:\x\shop\Program.cs(2,28): error CS1002: ; expected", "running", true),
+            ("dotnet watch ⌚ File updated: .\\Program.cs", "building", false),
+            ("dotnet watch ⌚ No managed code changes to apply.", "running", false),
+            ("dotnet watch ⌚ [Shop.Web (net10.0)] Exited", "running", false),
+            ("dotnet watch ⏳ Waiting for a file to change before restarting ...", "waiting", false),
+        ];
+        var tracker = new WatchPhaseTracker();
+        var changes = new List<int>();
+
+        foreach (((string line, string phase, bool failed), int index) in steps.Select((s, i) => (s, i))) {
+            if (tracker.Read(line)) {
+                changes.Add(index);
+            }
+
+            Assert.Equal((phase, failed), (tracker.Phase, tracker.LastBuildFailed));
+        }
+
+        // The record is written again only when something changed, not for every line.
+        Assert.Equal([3, 4, 7, 8, 9, 11, 12, 14], changes);
+    }
+
+    [Fact]
+    public void An_error_dotnet_watch_reports_itself_is_read_as_a_build_error()
+    {
+        BuildDiagnostic error = Assert.Single(
+            BuildDiagnostics.Errors([@"dotnet watch ❌ D:\x\shop\Program.cs(2,28): error CS1002: ; expected"]));
+
+        Assert.Equal((@"D:\x\shop\Program.cs", 2, 28, "CS1002"), (error.File, error.Line, error.Column, error.Code));
     }
 }

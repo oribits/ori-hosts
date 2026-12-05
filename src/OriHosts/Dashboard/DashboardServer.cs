@@ -735,7 +735,11 @@ public sealed class DashboardServer : IAsyncDisposable
                     var rest = keys.SkipWhile(k => k != key).Skip(1).ToList();
                     Note(
                         $"{entry.Name} did not come up " +
-                        $"({(result.Outcome == StartupOutcome.Failed ? "it stopped; see its log" : "still starting")})." +
+                        $"({result.Outcome switch {
+                            StartupOutcome.Failed => "it stopped; see its log",
+                            StartupOutcome.BuildFailed => "it did not build; see its log",
+                            _ => "still starting",
+                        }})." +
                         $"{(rest.Count > 0 ? $" Not started: {string.Join(", ", rest)}." : "")}",
                         "error");
                     return;

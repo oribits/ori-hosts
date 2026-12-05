@@ -202,13 +202,21 @@ const momentFormat = new Intl.DateTimeFormat(undefined, {
 const clock = (at) => timeFormat.format(new Date(at));
 const moment = (at) => momentFormat.format(new Date(at));
 
-const TONES = { up: 'ok', running: 'ok', slow: 'warn', 'no answer': 'warn', error: 'bad' };
+const TONES = { up: 'ok', running: 'ok', slow: 'warn', 'no answer': 'warn', error: 'bad', waiting: 'warn', 'build failed': 'bad' };
+
+// A host started with no app yet (pending): what its status means, as the badge's tip.
+const PENDING = {
+  building: 'Started; no app runs yet. It is building.',
+  'build failed': "dotnet watch couldn't build it and waits for a fix. Its log shows the errors.",
+  waiting: 'The app ended. dotnet watch waits for a file to change before it starts it again.',
+};
 
 function statusOf(host) {
   const text = host.status === 'up' || host.status === 'error'
     ? `${host.health?.code ?? upper(host.status)}${host.health?.ms != null ? ` · ${host.health.ms} ms` : ''}`
     : upper(host.status);
-  return badge(text, TONES[host.status], host.health?.error);
+  const shown = badge(text, TONES[host.status], host.health?.error ?? PENDING[host.status]);
+  return host.lastBuildFailed ? [shown, ' ', badge('Last Change Did Not Build', 'bad', 'The app runs the code from before the change.')] : shown;
 }
 
 function isLocal(url) {

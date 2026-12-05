@@ -93,7 +93,7 @@ public sealed class FakeHealthProbe : Health.IHealthProbe
 
     public Task CheckAsync(IReadOnlyList<RunningHost> hosts, TimeSpan timeout, CancellationToken cancellation = default)
     {
-        foreach (RunningHost host in hosts) {
+        foreach (RunningHost host in hosts.Where(h => !h.Pending)) {
             host.Status = Code < 500 ? HostStatus.Up : HostStatus.Error;
             host.Health = new HealthResult(Code, 5, null);
             host.Url ??= host.Urls.FirstOrDefault();

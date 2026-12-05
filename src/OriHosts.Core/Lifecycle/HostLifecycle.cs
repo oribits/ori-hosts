@@ -47,6 +47,28 @@ public sealed record StartPreparation(LaunchPlan? Plan, IReadOnlyList<RunningHos
 
 public sealed record Launched(LaunchPlan Plan, int SupervisorPid, DateTime Since, bool ExpectsPort);
 
+/// <summary>
+/// The host to wait for: the app of its project (or, with no project, one run from its folder), started at or after
+/// <paramref name="Since"/> when that is given. With a supervisor, the app under that supervisor; and while the
+/// supervisor runs and no app has come, the host is still on its way.
+/// </summary>
+public sealed record WaitTarget(string Name, string Directory, string? Project, DateTime? Since, int? SupervisorPid, bool ExpectsPort)
+{
+    public static WaitTarget From(Launched launched) => new(
+        launched.Plan.Name,
+        launched.Plan.WorkingDirectory,
+        launched.Plan.Project,
+        launched.Since,
+        launched.SupervisorPid,
+        launched.ExpectsPort);
+}
+
+/// <summary>
+/// How long to wait, and what counts as ready. Without <paramref name="Healthy"/> any HTTP answer will do; with it, only
+/// an answer below 500 (as <see cref="HostStatus.Up"/> means everywhere), and a 5xx at the limit is unhealthy.
+/// </summary>
+public sealed record WaitOptions(TimeSpan Limit, bool Healthy = false);
+
 public enum StartupOutcome
 {
     /// <summary>It answers HTTP.</summary>
@@ -55,11 +77,17 @@ public enum StartupOutcome
     /// <summary>Its process runs; it has no address to ask.</summary>
     Running,
 
-    /// <summary>It ended before it started.</summary>
+    /// <summary>It ended before it started; under watch, its app ended and watch waits for a change.</summary>
     Failed,
 
     /// <summary>Time ran out; it keeps going.</summary>
     StillStarting,
+
+    /// <summary>Under dotnet watch, the code did not build: watch waits for a fix.</summary>
+    BuildFailed,
+
+    /// <summary>Asked to be healthy, it answered only with server errors (5xx) until time ran out.</summary>
+    Unhealthy,
 }
 
 public sealed record StartupResult(StartupOutcome Outcome, RunningHost? Host, string Phase, TimeSpan Elapsed);
@@ -114,11 +142,12 @@ public sealed class HostLifecycle
         bool expectsPort = settings?.ProcessHealth != true;
         DiscoveryInput snapshot = _workspace.TakeSnapshot();
         IReadOnlyList<int> wanted = UrlPorts.PortsOf(profile?.Urls ?? []);
+        // A run still on its way (pending) is not running yet: the record check below refuses a second start of it.
         var same = _workspace.Discovery.Discover(snapshot)
             .Where(h => h.Kind is HostKind.Dev or HostKind.Worktree &&
                 h.Entry is not null &&
                 PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
-            .Where(h => wanted.Count == 0 || h.Ports.Any(wanted.Contains))
+            .Where(h => !h.Pending && (wanted.Count == 0 || h.Ports.Any(wanted.Contains)))
             .ToList();
         if (same.Count > 0) {
             return new StartPreparation(null, same, Protected: false, expectsPort && wanted.Count > 0);
@@ -352,24 +381,45 @@ public sealed class HostLifecycle
         return new Launched(plan, pid, since, preparation.ExpectsPort);
     }
 
-    /// <summary>
-    /// Waits until a .NET process started from the plan's folder answers HTTP (or simply runs, when it has no address);
-    /// or its supervisor ends with no app; or time runs out.
-    /// </summary>
-    public async Task<StartupResult> WaitAsync(
+    /// <summary>The same as <see cref="WaitAsync(WaitTarget, WaitOptions, Action{string, bool}?, CancellationToken)"/> for a host just launched: any answer will do.</summary>
+    public Task<StartupResult> WaitAsync(
         Launched launched,
         TimeSpan limit,
+        Action<string, bool>? onPhase = null,
+        CancellationToken cancellation = default) =>
+        WaitAsync(WaitTarget.From(launched), new WaitOptions(limit), onPhase, cancellation);
+
+    /// <summary>
+    /// Waits until the target's app answers HTTP (or simply runs, when it has no address); or its supervisor ends with
+    /// no app; or dotnet watch says the code did not build, or that the app ended; or time runs out. The phase it is in
+    /// (building, starting, answering) goes to <paramref name="onPhase"/>, with whether it changed.
+    /// </summary>
+    public async Task<StartupResult> WaitAsync(
+        WaitTarget target,
+        WaitOptions options,
         Action<string, bool>? onPhase = null,
         CancellationToken cancellation = default)
     {
         var clock = Stopwatch.StartNew();
         string phase = "";
-        string directory = launched.Plan.WorkingDirectory;
+        bool serverError = false;
         while (true) {
-            RunningHost? app = _workspace.Discovery.Discover(_workspace.TakeSnapshot())
-                .FirstOrDefault(h => PathUtil.IsUnder(h.App, directory) && h.Started >= launched.Since);
-            if (app is null && !_workspace.Killer.IsRunning(launched.SupervisorPid)) {
+            var mine = _workspace.Discovery.Discover(_workspace.TakeSnapshot()).Where(h => IsTarget(h, target)).ToList();
+            RunningHost? app = mine.FirstOrDefault(h => !h.Pending);
+            RunningHost? pending = mine.FirstOrDefault(h => h.Pending);
+            bool supervised = target.SupervisorPid is { } supervisor && _workspace.Killer.IsRunning(supervisor);
+            if (app is null && pending is null && !supervised) {
                 return new StartupResult(StartupOutcome.Failed, null, phase, clock.Elapsed);
+            }
+
+            // Under watch, nothing more will come until a file changes: a build that failed, or an app that ended.
+            if (app is { WatchPhase: WatchPhase.BuildFailed } or { LastBuildFailed: true }) {
+                return new StartupResult(StartupOutcome.BuildFailed, app, phase, clock.Elapsed);
+            }
+
+            if (app is null && pending?.Status is HostStatus.BuildFailed or HostStatus.Waiting) {
+                StartupOutcome ended = pending.Status == HostStatus.BuildFailed ? StartupOutcome.BuildFailed : StartupOutcome.Failed;
+                return new StartupResult(ended, pending, phase, clock.Elapsed);
             }
 
             string now = app is null ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
@@ -378,7 +428,8 @@ public sealed class HostLifecycle
 
             if (app is not null && app.Ports.Count > 0) {
                 await _workspace.Probe.CheckAsync([app], TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
-                if (app.Status is HostStatus.Up or HostStatus.Error) {
+                serverError = app.Status == HostStatus.Error;
+                if (app.Status == HostStatus.Up || (serverError && !options.Healthy)) {
                     return new StartupResult(StartupOutcome.Up, app, phase, clock.Elapsed);
                 }
 
@@ -386,17 +437,39 @@ public sealed class HostLifecycle
                     return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
                 }
             }
-            else if (app is not null && !launched.ExpectsPort && DateTime.Now - app.Started > TimeSpan.FromSeconds(2)) {
+            else if (app is not null && !target.ExpectsPort && DateTime.Now - app.Started > TimeSpan.FromSeconds(2)) {
                 // A worker: nothing to ask, so running for a moment without falling over is as good as it gets.
                 return new StartupResult(StartupOutcome.Running, app, phase, clock.Elapsed);
             }
 
-            if (clock.Elapsed > limit) {
-                return new StartupResult(StartupOutcome.StillStarting, app, phase, clock.Elapsed);
+            if (clock.Elapsed > options.Limit) {
+                // Healthy was asked for and the last answer was a server error: it answers, but not well.
+                StartupOutcome late = serverError ? StartupOutcome.Unhealthy : StartupOutcome.StillStarting;
+                return new StartupResult(late, app ?? pending, phase, clock.Elapsed);
             }
 
             await Task.Delay(1500, cancellation).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Whether a host is the one waited for. Under a supervisor that says which run it belongs to, that decides; else
+    /// its project file, so a worktree copy is never taken for the main checkout's project at the repository root (nor
+    /// the other way round); else, with no project, the folder it runs from.
+    /// </summary>
+    private static bool IsTarget(RunningHost host, WaitTarget target)
+    {
+        if (target.Since is { } since && !(host.Started >= since)) {
+            return false;
+        }
+
+        if (target.SupervisorPid is { } supervisor && host.SupervisorPid is { } owner) {
+            return owner == supervisor;
+        }
+
+        return target.Project is not null && host.Entry is not null ?
+            PathUtil.SamePath(host.Entry.ProjectFile, target.Project) :
+            PathUtil.IsUnder(host.App, target.Directory);
     }
 
     /// <summary>

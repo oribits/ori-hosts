@@ -59,6 +59,7 @@ public static class CliApp
         var root = new RootCommand("Find, start, stop and inspect the .NET hosts running on this machine.");
         ReadCommands.AddTo(root, context);
         LifecycleCommands.AddTo(root, context);
+        WaitCommands.AddTo(root, context);
         HousekeepingCommands.AddTo(root, context);
         RepoCommands.AddTo(root, context);
         DashboardCommands.AddTo(root, context);

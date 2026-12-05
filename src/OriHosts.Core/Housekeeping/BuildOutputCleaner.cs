@@ -60,7 +60,9 @@ public static class BuildOutputCleaner
                         continue;
                     }
 
-                    if (hosts.FirstOrDefault(h => PathUtil.IsUnder(h.App, output)) is { } busy) {
+                    // A host still building (pending) writes to its project's own bin and obj.
+                    if (hosts.FirstOrDefault(h => PathUtil.IsUnder(h.App, output) ||
+                        (h.Pending && h.Entry is not null && PathUtil.SamePath(h.Entry.ProjectDir, dir))) is { } busy) {
                         kept.Add(new KeptFolder(output, busy.Name, busy.Pid));
                     }
                     else {

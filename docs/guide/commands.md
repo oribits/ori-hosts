@@ -15,6 +15,7 @@ The options and descriptions on this page are those `orihosts <command> --help` 
 | [`start`](#start) | | Start a project hidden, with its output in a log, and wait until it answers. |
 | [`stop`](#stop) | `kill` | Stop a running host, with the dotnet run or watch that started it. |
 | [`restart`](#restart) | | Stop a host and start it again with the same profile (and watch, if it had it). |
+| [`wait`](#wait) | | Wait until hosts that are already started answer: after `--no-wait`, or after a change under watch. |
 | [`killall`](#killall) | `kill-all`, `stopall` | Stop every running host, but the protected ones unless `--force`. |
 | [`logs`](#logs) | `log` | Show a host's output: what start captured, or else the app's own newest log. |
 | [`doctor`](#doctor) | | Check the machine's hosts, ports and tooling. |
@@ -70,12 +71,12 @@ not have to be in the catalog.
 ### JSON output
 
 `list`, `info`, `catalog`, `scan`, `port`, `newport`, `doctor` and `logs` take `--json`, and so do the commands that
-change what runs: `start`, `stop`, `restart`, `up`, `down` and `build`. The JSON goes to standard output with camel-case
-property names. Command lines in it are already masked (see [How it works](how-it-works.md#masking-secrets)).
+change what runs: `start`, `stop`, `restart`, `up`, `down` and `build`, and `wait`. The JSON goes to standard output
+with camel-case property names. Command lines in it are already masked (see [How it works](how-it-works.md#masking-secrets)).
 Warnings and errors go to standard error, so standard output holds the JSON and nothing else.
 
-With `--json`, `start`, `stop`, `restart`, `up`, `down` and `build` write one document when they end, and what they
-would otherwise print as they go ("Starting…", the phases) goes to standard error:
+With `--json`, `start`, `stop`, `restart`, `up`, `down`, `build` and `wait` write one document when they end, and what
+they would otherwise print as they go ("Starting…", the phases) goes to standard error:
 
 ```json
 {
@@ -110,10 +111,10 @@ would otherwise print as they go ("Starting…", the phases) goes to standard er
 
 - `exitCode` is the command's exit code: the highest that any result stands for.
 - `results` holds one entry per host, in the order they were acted on. Besides `name`, `action` (`start`,
-  `restart`, `stop` or `build`), `outcome` and `dryRun`, an entry has what is known of `pid`, `url`, `urls`,
+  `restart`, `stop`, `build` or `wait`), `outcome` and `dryRun`, an entry has what is known of `pid`, `url`, `urls`,
   `status`, `healthCode`, `profile`, `log`, `elapsedMs` and `message`. A start that failed adds `errors` (the build
-  errors found in its log: `file`, `line`, `column`, `severity`, `code`, `message`, `project`) and `logTail`; a
-  `build` that failed adds `errors`. A start refused for a taken port adds `port` (`port`, `holderPid`,
+  errors found in its log: `file`, `line`, `column`, `severity`, `code`, `message`, `project`) and `logTail`, and so
+  does a `wait` that failed; a `build` that failed adds `errors`. A start refused for a taken port adds `port` (`port`, `holderPid`,
   `holderName`, and `holderKind` when the holder is a host) and, when the holder is the same project in the main
   checkout or another worktree, `hint`.
 - `error` is there only when the command ended on a failure of its own, such as a name that matches nothing or a
@@ -123,17 +124,20 @@ would otherwise print as they go ("Starting…", the phases) goes to standard er
 | Outcome | Action | Exit code |
 |---|---|---|
 | `started` | start, restart | `0` |
+| `ready` | wait: it answers, or runs when it listens on no port | `0` |
 | `already-running` | start, restart | `0` |
 | `launched` | start, restart: with `--no-wait`, started without waiting for it | `0` |
 | `skipped` | start: `up` did not try it, because a host before it did not come up | `0` |
 | `stopped` | stop | `0` |
 | `not-running` | stop: nothing to stop | `0` |
 | `built` | build | `0` |
-| `failed` | start, restart, build | `1` |
-| `build-failed` | start, restart: it ended without starting, and its log holds build errors | `1` |
+| `failed` | start, restart, build, wait | `1` |
+| `build-failed` | start, restart, wait: it ended without starting and its log holds build errors, or under watch its build failed and `dotnet watch` waits for a fix | `1` |
+| `unhealthy` | start, restart, wait with `--healthy`: it answered with server errors (500 or above) until the time ran out; it keeps running | `1` |
+| `not-running` | wait: nothing to wait for | `1` |
 | `still-running` | stop: it was still running afterwards | `1` |
 | `refused` | start, restart, stop: a protected host without `--force`, a port already taken, a guard said no | `3` |
-| `timed-out` | start, restart: still starting when the wait ended; it keeps going | `4` |
+| `timed-out` | start, restart, wait: still starting when the wait ended; it keeps going | `4` |
 
 With `--dry-run` the results carry `"dryRun": true` and the outcome the command would aim for, and nothing is done.
 A command line that cannot be read is reported before any command runs, as plain text on standard error with exit
@@ -179,6 +183,16 @@ once, to `localhost` (see [How it works](how-it-works.md#health)):
 | `no answer` | The connection failed. |
 | `no port` | It listens on no port, so there is nothing to ask. |
 | `running` | Its `orihosts.json` says `"health": { "type": "process" }`: healthy while it runs. |
+| `building` | `orihosts` started it and its app is not there yet: the `dotnet run` or `dotnet watch` still builds. |
+| `build failed` | Started with watch, its build failed, and `dotnet watch` waits for a fix. |
+| `waiting for a change` | Started with watch, its app ended, and `dotnet watch` waits for a file to change. |
+
+A host `orihosts` started is listed before its app is there, so that it can be stopped or restarted while it builds:
+its pid is then the `dotnet run` or `dotnet watch`, it has no address, and it is asked nothing. A host under watch
+whose last change did not build keeps running the code from before it; the list adds "last change did not build".
+With `--json` such a host has `"pending": true` and a `status` of `building`, `build failed` or `waiting`, a host
+under watch has `watch` (`building`, `running`, `build-failed` or `waiting`: what `dotnet watch` last said), and a
+host whose last change did not build has `"lastBuildFailed": true`. Each is left out when it does not apply.
 
 Kind is one of `dev` (runs from a catalog project), `worktree` (runs from a worktree copy of a repository in
 `.claude\worktrees\<tree>`, named `name@tree`, with its own project and log), `instance` (a named copy from the user
@@ -391,9 +405,12 @@ orihosts start <name> [options]
 | `--no-wait` | Return at once, without waiting for it to answer. |
 | `--open` | Open it in the browser when it answers. |
 | `--timeout <timeout>` | Seconds to wait for it to answer (default: `start.timeoutSec` in the config). |
+| `--healthy` | Ready means an answer below 500; answering with server errors (5xx) until the time runs out is a failure. |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
 | `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
+
+`--healthy` with `--no-wait` stops with exit code `2`: there is no wait for it to change.
 
 What it runs:
 
@@ -415,13 +432,16 @@ What it refuses:
 - A port of the launch profile that something already listens on stops the start (exit code `3`).
 
 Then it waits. The phases it prints are `building`, `starting` and `answering`. The host counts as up when it
-answers an HTTP request with any status code. A host that listens on no port and whose `orihosts.json` says
-`"health": { "type": "process" }` counts as running once its process has run for two seconds.
+answers an HTTP request with any status code; with `--healthy`, with a status code below 500. A host that listens on
+no port and whose `orihosts.json` says `"health": { "type": "process" }`, or that `orihosts` expects no port of,
+counts as running once its process has run for two seconds.
 
 | Outcome | Exit code |
 |---|---|
 | Up, or running | `0` |
 | It ended before it started. The last 15 lines of its output are printed, masked. With `--json` they are in `logTail`, and the build errors among its output in `errors`. | `1` |
+| With watch, its build failed. `dotnet watch` keeps running and waits for a fix, so the start ends at once instead of waiting out the timeout. The output and errors are given as above. | `1` |
+| With `--healthy`, it answered 500 or above until the timeout ran out. It keeps running. | `1` |
 | Still starting when the timeout (240 seconds by default) ran out. It keeps going. | `4` |
 
 ### stop
@@ -464,6 +484,8 @@ orihosts restart <name> [options]
 | `<name>` | The host to restart. |
 | `--no-build` | Skip the build. |
 | `--open` | Open it in the browser when it answers. |
+| `--timeout <timeout>` | Seconds to wait for it to answer (default: `start.timeoutSec` in the config). |
+| `--healthy` | Ready means an answer below 500; answering with server errors (5xx) until the time runs out is a failure. |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
 | `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
@@ -471,8 +493,62 @@ orihosts restart <name> [options]
 Stops the host and starts it again with the launch profile it was running with, under `dotnet watch` if it was. A
 host that is not running is started. Only a host of kind `dev` or `worktree`, or a protected host with `--force`,
 can be restarted; a `worktree` host is started again from its own copy of the project. For any other kind the tool
-does not know how it was started, and the command fails with exit code `1`. It waits as `start` does, with the
-timeout from the config.
+does not know how it was started, and the command fails with exit code `1`. It waits as `start` does. A host that
+is still building is restarted too: its `dotnet run` or `dotnet watch` is stopped and started again.
+
+### wait
+
+```text
+orihosts wait [<host|group>...] [options]
+```
+
+| Argument or option | Description |
+|---|---|
+| `<host\|group>` | Hosts or groups from this repository's `orihosts.json` (default: every host of it that is started), or one host by any name. |
+| `--timeout <timeout>` | Seconds to wait for each host (default: `start.timeoutSec` in the config). |
+| `--healthy` | Ready means an answer below 500; answering with server errors (5xx) until the time runs out is a failure. |
+| `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
+
+Waits for hosts that are already started, the way `start` waits: after a `start --no-wait`, or after a change to a
+host under watch. It starts nothing. Each host is waited for in turn, each with the whole timeout. With no name
+inside a repository it waits for the repository's hosts that are started; outside a repository it needs exactly one
+name (exit code `2` otherwise). A host started a moment ago is looked for during ten seconds before it counts as
+not running.
+
+```json
+{
+  "exitCode": 0,
+  "results": [
+    {
+      "name": "shop/api",
+      "action": "wait",
+      "outcome": "ready",
+      "dryRun": false,
+      "pid": 18304,
+      "url": "http://localhost:7401",
+      "urls": [ "http://localhost:7401" ],
+      "status": "up",
+      "healthCode": 200,
+      "profile": "http",
+      "log": "C:\\Users\\you\\AppData\\Local\\orihosts\\logs\\shop_api.log",
+      "elapsedMs": 3223,
+      "message": "shop/api is up at http://localhost:7401 (200) after 3s."
+    }
+  ]
+}
+```
+
+| Outcome | Exit code |
+|---|---|
+| `ready`: it answers, or runs when it listens on no port. | `0` |
+| `build-failed`: under watch, its build failed. When an app still runs, its last change did not build and it runs the code from before it. The errors are those since the last rebuild began. | `1` |
+| `failed`: it ended, or under watch its app ended and `dotnet watch` waits for a file to change. | `1` |
+| `unhealthy`: with `--healthy`, it answered 500 or above until the timeout ran out. | `1` |
+| `not-running`: nothing of that name runs. | `1` |
+| `timed-out`: still starting when the timeout ran out. It keeps going. | `4` |
+
+Right after you save a file, `dotnet watch` may not have begun to rebuild yet, and `wait` then sees the host as it
+was. `orihosts logs <name> --since rebuild` shows what the last rebuild printed.
 
 ### killall
 
@@ -514,6 +590,7 @@ orihosts up [<host|group>...] [options]
 | `--no-wait` | Do not wait for each host to answer before the next. |
 | `--open` | Open each in the browser when it answers. |
 | `--timeout <timeout>` | Seconds to wait for each host (default: `start.timeoutSec` in the config). |
+| `--healthy` | Ready means an answer below 500; answering with server errors (5xx) until the time runs out is a failure. |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
 | `--json` | Write JSON for another program to read. See [JSON output](#json-output). |

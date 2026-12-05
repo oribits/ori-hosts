@@ -89,9 +89,10 @@ public static class RepoCommands
         var timeout = new Option<int?>("--timeout") {
             Description = "Seconds to wait for each host (default: start.timeoutSec in the config).",
         };
+        Option<bool> healthy = LifecycleCommands.HealthyOption();
         var command = new Command("up", "Start this repository's hosts in dependency order, waiting for each to be healthy.")
         {
-            targets, profile, watch, noBuild, noWait, open, timeout, Force, DryRun, Json,
+            targets, profile, watch, noBuild, noWait, open, timeout, healthy, Force, DryRun, Json,
         };
         command.SetAction((parse, cancellation) => {
             context.JsonMode = parse.GetValue(Json);
@@ -105,6 +106,7 @@ public static class RepoCommands
                     Force = parse.GetValue(Force),
                 };
                 bool dryRun = parse.GetValue(DryRun);
+                LifecycleCommands.EnsureWaits(parse.GetValue(healthy), parse.GetValue(noWait));
                 if (RepoFor(context, wanted, "start") is not { } repo) {
                     await LifecycleCommands.StartAsync(
                         context,
@@ -112,6 +114,7 @@ public static class RepoCommands
                         options,
                         parse.GetValue(noWait),
                         parse.GetValue(timeout),
+                        parse.GetValue(healthy),
                         dryRun,
                         cancellation);
                     return LifecycleCommands.Report(context);
@@ -132,6 +135,7 @@ public static class RepoCommands
                         options,
                         parse.GetValue(noWait),
                         parse.GetValue(timeout),
+                        parse.GetValue(healthy),
                         dryRun,
                         cancellation);
                     if (ActionOutcomes.ExitCodeOf(result.Outcome) == ExitCodes.Ok) {

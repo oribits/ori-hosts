@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Text.Json;
 using OriHosts.Cli;
 using OriHosts.Config;
@@ -681,6 +682,165 @@ public sealed class CliTests : IDisposable
         _output.GetStringBuilder().Clear();
         Assert.Equal(ExitCodes.Failed, await RunAsync("start", "shop"));
         Assert.Equal("The build failed. Fix the build errors and run again.", OutputLines()[^1]);
+    }
+
+    /// <summary>
+    /// shop started by orihosts and not up yet: its supervisor (90), the dotnet watch under it (91) and its record,
+    /// which says what watch last said. Returns the record.
+    /// </summary>
+    private RunState StartedShop(string phase)
+    {
+        _processes.Add(90, _temp.PathTo("tools", "orihosts.exe"));
+        string project = _temp.PathTo("code", "shop", "Shop.Web.csproj");
+        _processes.Add(91, @"C:\dotnet\dotnet.exe", $"dotnet watch --non-interactive run --project {project}", parent: 90);
+        _killer.Running.UnionWith([90, 91]);
+        var state = new RunState {
+            Id = RunStateStore.IdFor("shop"),
+            Name = "shop",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Profile = "profile1",
+            Watch = true,
+            Log = Path.Combine(_paths.LogDir, "shop.log"),
+            ErrorLog = Path.Combine(_paths.LogDir, "shop.err.log"),
+            SupervisorPid = 90,
+            ChildPid = 91,
+            Pipe = Supervisor.PipeNameFor(RunStateStore.IdFor("shop"), 90) + "-" + Guid.NewGuid().ToString("N"),
+            Phase = phase,
+            PhaseAt = DateTimeOffset.Now,
+        };
+        new RunStateStore(_paths.StateDir).Save(state);
+        return state;
+    }
+
+    [Fact]
+    public async Task Wait_for_something_not_running_fails_at_once()
+    {
+        Assert.Equal(ExitCodes.Failed, await RunAsync("wait", "shop", "--json"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal("wait", result.GetProperty("action").GetString());
+        Assert.Equal("not-running", result.GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task Wait_as_json_says_ready()
+    {
+        RunShop();
+        _ports.Open.Add(new Listener(41, 7811, "127.0.0.1"));
+        _probe = new FakeHealthProbe();
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("wait", "shop", "--json", "--healthy"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal("shop", result.GetProperty("name").GetString());
+        Assert.Equal("wait", result.GetProperty("action").GetString());
+        Assert.Equal("ready", result.GetProperty("outcome").GetString());
+        Assert.Equal(41, result.GetProperty("pid").GetInt32());
+        Assert.Equal(200, result.GetProperty("healthCode").GetInt32());
+        Assert.Equal("up", result.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Wait_for_a_watch_build_that_failed_ends_at_once_with_its_errors()
+    {
+        RunState state = StartedShop(WatchPhase.BuildFailed);
+        Directory.CreateDirectory(_paths.LogDir);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string[] lines = [
+            Stamped(now, "orihosts: start shop"),
+            Stamped(now, @"D:\x\shop\Program.cs(1,9): error CS0103: an error fixed since [D:\x\shop\Shop.Web.csproj]"),
+            Stamped(now, "orihosts: rebuild"),
+            Stamped(now, @"D:\x\shop\Program.cs(3,14): error CS1002: ; expected [D:\x\shop\Shop.Web.csproj]"),
+            Stamped(now, "dotnet watch ⌚ Fix the error to continue or press Ctrl+C to exit."),
+        ];
+        File.WriteAllLines(state.Log, lines);
+
+        Assert.Equal(ExitCodes.Failed, await RunAsync("wait", "shop", "--json", "--timeout", "120"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal("build-failed", result.GetProperty("outcome").GetString());
+        Assert.Equal(91, result.GetProperty("pid").GetInt32());
+        Assert.Equal("build failed", result.GetProperty("status").GetString());
+        JsonElement error = Assert.Single(result.GetProperty("errors").EnumerateArray());   // only since the last rebuild
+        Assert.Equal(3, error.GetProperty("line").GetInt32());
+        Assert.Contains("dotnet watch waits for a fix", result.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Restart_takes_a_timeout()
+    {
+        RunShop();
+        _spawner.OnSpawn = () => _killer.Running.Add(_spawner.Pid);   // the supervisor runs; no app comes
+
+        Assert.Equal(ExitCodes.StillStarting, await RunAsync("restart", "shop", "--timeout", "0", "--json"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal(("restart", "timed-out"), (result.GetProperty("action").GetString(), result.GetProperty("outcome").GetString()));
+        Assert.Contains("after 0 s", result.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Healthy_with_no_wait_is_a_usage_error()
+    {
+        Assert.Equal(ExitCodes.Usage, await RunAsync("start", "shop", "--healthy", "--no-wait"));
+        Assert.Equal(ExitCodes.Usage, await RunAsync("up", "shop", "--healthy", "--no-wait"));
+        Assert.Contains("--healthy", _screen.ToString());
+        Assert.False(Directory.Exists(_paths.LogDir));
+    }
+
+    [Fact]
+    public async Task A_host_still_building_is_listed_as_pending_with_its_status()
+    {
+        StartedShop(WatchPhase.BuildFailed);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("list", "--json"));
+
+        using JsonDocument document = JsonDocument.Parse(_output.ToString());
+        JsonElement host = Assert.Single(document.RootElement.EnumerateArray());
+        Assert.Equal(("shop", 91), (host.GetProperty("name").GetString(), host.GetProperty("pid").GetInt32()));
+        Assert.True(host.GetProperty("pending").GetBoolean());
+        Assert.Equal("build failed", host.GetProperty("status").GetString());
+        Assert.Equal("build-failed", host.GetProperty("watch").GetString());
+        Assert.Equal("dotnet watch", host.GetProperty("launcher").GetString());
+        Assert.False(host.TryGetProperty("health", out _));     // never asked: there is no app
+
+        // A running host is no pending one, and says nothing of watch when it runs without.
+        _output.GetStringBuilder().Clear();
+        _processes.Processes.Clear();
+        RunShop();
+        Assert.Equal(ExitCodes.Ok, await RunAsync("list", "--json", "--no-health"));
+        string json = _output.ToString();
+        Assert.DoesNotContain("\"pending\"", json);
+        Assert.DoesNotContain("\"watch\"", json);
+    }
+
+    [Fact]
+    public async Task Stop_of_a_pending_host_goes_through_its_supervisor()
+    {
+        RunState state = StartedShop(WatchPhase.Building);
+
+        // The supervisor's side of the pipe: it takes the stop request, ends its dotnet watch, then itself.
+        using var pipe = new NamedPipeServerStream(
+            state.Pipe!,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        Task supervisor = Task.Run(async () => {
+            await pipe.WaitForConnectionAsync();
+            using var reader = new StreamReader(pipe, leaveOpen: true);
+            using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
+            string? request = await reader.ReadLineAsync();
+            _killer.Running.ExceptWith([90, 91]);   // gone before the reply, so nothing reads the set meanwhile
+            await writer.WriteLineAsync(request == Supervisor.StopRequest ? "stopping" : "unknown");
+        });
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop"));
+        await supervisor;
+
+        Assert.Empty(_killer.Killed);                                  // asked, not killed
+        Assert.Contains("Stopped shop (pid 91)", _screen.ToString());
     }
 
     public void Dispose()

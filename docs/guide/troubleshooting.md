@@ -21,6 +21,7 @@ code `1`; warnings do not.
 | Hosts | A host runs from a worktree. | warning | Stop it if you forgot it. |
 | Hosts | A host has been up for `doctor.longRunningDays` days (3) or more. | warning | Restart or stop it. |
 | Hosts | A `dotnet run` or `dotnet watch` has no running app under it. | warning | It is building, or was left behind. If left behind, end that process. |
+| Hosts | A host under watch did not build, its last change did not build, or its app ended and `dotnet watch` waits for a file to change. | warning | `orihosts logs <name> --since rebuild`. |
 | Hosts | Records of hosts that are no longer running. | warning | `orihosts tidy`. |
 | Ports | Two projects claim the same port in their launch settings. | warning | Give one a new block: `orihosts newport`. |
 | Ports | A port a project claims is held by another process. | warning | `orihosts port <port>`. |
@@ -95,6 +96,24 @@ orihosts logs shop/api -f
 
 A first build of a large solution can take longer than the wait: raise `start.timeoutSec` in the user config, or
 pass `--timeout`.
+
+## A watch build failed
+
+With `--watch`, a build that fails does not end the host: `dotnet watch` waits for a fix. `start` and `wait` end at
+once with exit code `1` and the outcome `build-failed`, and list the build errors (with `--json`, in `errors`).
+`orihosts list` shows the host as `build failed`, or, when a later change did not build while the app runs, adds
+"last change did not build": the app then runs the code from before that change.
+
+Fix the error and save: `dotnet watch` builds again by itself. To see what the last rebuild printed, and then wait
+for the host:
+
+```text
+orihosts logs shop/api --since rebuild
+orihosts wait shop/api
+```
+
+Right after you save, `dotnet watch` may not have begun to rebuild yet, so `wait` can still see the host as it was.
+`orihosts stop <name>` ends the watch.
 
 ## "... stopped ... without starting"
 

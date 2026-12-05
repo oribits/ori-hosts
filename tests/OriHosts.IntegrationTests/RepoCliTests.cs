@@ -171,6 +171,32 @@ public sealed class RepoCliTests : IDisposable
     }
 
     [Fact]
+    public async Task Wait_for_a_group_waits_for_its_hosts()
+    {
+        Run("Shop.Api", 51);   // listens on no port: running is ready
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("wait", "backend", "--json"));
+
+        JsonElement result = Assert.Single(Results(out int exitCode));
+        Assert.Equal(0, exitCode);
+        Assert.Equal("shop/api", result.GetProperty("name").GetString());
+        Assert.Equal("wait", result.GetProperty("action").GetString());
+        Assert.Equal("ready", result.GetProperty("outcome").GetString());
+        Assert.Equal(51, result.GetProperty("pid").GetInt32());
+    }
+
+    [Fact]
+    public async Task Wait_for_a_host_that_is_not_running_fails()
+    {
+        Run("Shop.Api", 51);
+
+        Assert.Equal(ExitCodes.Failed, await RunAsync("wait", "web", "--json"));
+
+        JsonElement result = Assert.Single(Results(out _));
+        Assert.Equal(("shop/web", "not-running"), (result.GetProperty("name").GetString(), result.GetProperty("outcome").GetString()));
+    }
+
+    [Fact]
     public async Task Build_runs_dotnet_build_for_each_project_and_stops_at_a_failure()
     {
         Assert.Equal(ExitCodes.Ok, await RunAsync("build"));

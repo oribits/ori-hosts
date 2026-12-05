@@ -33,6 +33,15 @@ public enum HostStatus
     Slow,
     NoAnswer,
     NoPort,
+
+    /// <summary>Started, and no app runs yet: it builds, or is about to run. Only a pending host has it.</summary>
+    Building,
+
+    /// <summary>Under dotnet watch, the code did not build and no app runs: watch waits for a fix. Pending only.</summary>
+    BuildFailed,
+
+    /// <summary>Under dotnet watch, the app ended and watch waits for a file to change. Pending only.</summary>
+    Waiting,
 }
 
 /// <summary>The answer to one health request.</summary>
@@ -69,6 +78,23 @@ public sealed class RunningHost
     public int Threads { get; init; }
     public int Handles { get; init; }
     public TimeSpan? CpuTime { get; init; }
+
+    /// <summary>
+    /// Started by this tool, with no app running yet (or any more, under watch): the pid is the dotnet run or watch
+    /// its supervisor started, and the status says why (building, build failed, waiting). Never asked for its health.
+    /// </summary>
+    public bool Pending { get; init; }
+
+    /// <summary>The supervisor that owns the host, when this tool started it and the supervisor still runs.</summary>
+    public int? SupervisorPid { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch, the phase its record keeps (see <see cref="OriHosts.Launch.WatchPhase"/>); null without watch.
+    /// </summary>
+    public string? WatchPhase { get; init; }
+
+    /// <summary>Under dotnet watch: the last change did not build, and the app runs the code from before it.</summary>
+    public bool LastBuildFailed { get; init; }
 
     /// <summary>The address to show and open: https first. The health check may replace it with the one that answered.</summary>
     public string? Url { get; set; }

@@ -24,10 +24,26 @@ public sealed class Supervisor
     private readonly TaskCompletionSource _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly DateTimeOffset _started = DateTimeOffset.Now;
 
+    // What the record says, kept here so that a change of phase (from the output's thread) and the start and end of
+    // the run (from this one) each write the whole record.
+    private readonly Lock _record = new();
+    private int _childPid;
+    private string? _pipe;
+    private bool _recorded;
+    private bool _exited;
+    private int? _exitCode;
+    private string? _phase;
+    private DateTimeOffset? _phaseAt;
+    private bool _lastBuildFailed;
+
     public Supervisor(LaunchPlan plan)
     {
         _plan = plan;
         _states = new RunStateStore(plan.StateDirectory);
+        if (plan.Watch) {
+            _phase = WatchPhase.Building;
+            _phaseAt = _started;
+        }
     }
 
     public static string PipeNameFor(string id, int supervisorPid) => $"orihosts-{id}-{supervisorPid}";
@@ -37,7 +53,7 @@ public sealed class Supervisor
         // The Ctrl+C sent to the host arrives here too: this process must outlive it to record how the host ended.
         Console.CancelKeyPress += (_, e) => e.Cancel = true;
 
-        using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes, _plan.Watch);
+        using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes, _plan.Watch ? OnPhase : null);
         var start = new ProcessStartInfo(_plan.File) {
             WorkingDirectory = _plan.WorkingDirectory,
             UseShellExecute = false,
@@ -62,6 +78,10 @@ public sealed class Supervisor
 
         // Where this run begins in the log, for 'orihosts logs --since start'.
         log.Mark(LogMarker.Start, _plan.Name);
+
+        // A record at once, before the host's process: from the moment the plan file is taken, 'wait' and 'start' can
+        // tell that this run is on its way.
+        Save(0, exited: false, exitCode: null);
         try {
             child.Start();
         }
@@ -150,7 +170,35 @@ public sealed class Supervisor
         }
     }
 
-    private void Save(int childPid, bool exited, int? exitCode, string? pipe = null) =>
+    private void Save(int childPid, bool exited, int? exitCode, string? pipe = null)
+    {
+        lock (_record) {
+            _childPid = childPid;
+            _exited = exited;
+            _exitCode = exitCode;
+            _pipe = pipe;
+            _recorded = true;
+            Write();
+        }
+    }
+
+    /// <summary>
+    /// Under dotnet watch: the output says the phase changed. The record is written again only then, not for every
+    /// line, and not before the run's first record or after its last.
+    /// </summary>
+    private void OnPhase(string phase, bool lastBuildFailed)
+    {
+        lock (_record) {
+            _phase = phase;
+            _phaseAt = DateTimeOffset.Now;
+            _lastBuildFailed = lastBuildFailed;
+            if (_recorded && !_exited) {
+                Write();
+            }
+        }
+    }
+
+    private void Write() =>
         _states.Save(new RunState {
             Id = _plan.Id,
             Name = _plan.Name,
@@ -162,10 +210,13 @@ public sealed class Supervisor
             ErrorLog = _plan.ErrorLog,
             Started = _started,
             SupervisorPid = Environment.ProcessId,
-            ChildPid = childPid,
-            Pipe = pipe,
-            Exited = exited,
-            ExitCode = exitCode,
+            ChildPid = _childPid,
+            Pipe = _pipe,
+            Exited = _exited,
+            ExitCode = _exitCode,
+            Phase = _phase,
+            PhaseAt = _phaseAt,
+            LastBuildFailed = _lastBuildFailed,
         });
 
     /// <summary>Asks a running supervisor to stop its host. True when it answered.</summary>
@@ -195,7 +246,8 @@ public sealed class Supervisor
 
     /// <summary>
     /// Writes the host's output: everything to the log, errors also to the error log, both capped in size. Every line
-    /// gets the time it came (see <see cref="LogLine"/>); under <c>dotnet watch</c> a mark goes before each rebuild.
+    /// gets the time it came (see <see cref="LogLine"/>); under <c>dotnet watch</c> a mark goes before each rebuild, and
+    /// a change of phase is passed on for the record.
     /// </summary>
     private sealed class LogSink : IDisposable
     {
@@ -206,15 +258,21 @@ public sealed class Supervisor
         private readonly LineStamper _logStamper = new();
         private readonly LineStamper _errorStamper = new();
         private readonly RebuildDetector? _rebuilds;
+        private readonly WatchPhaseTracker? _phases;
+        private readonly Action<string, bool>? _onPhase;
         private StreamWriter _log;
         private StreamWriter _errors;
 
-        public LogSink(string logPath, string errorPath, long maxBytes, bool watch)
+        // onPhase: under dotnet watch, what to tell when the phase changes (the phase, and whether the last change
+        // failed to build); null without watch.
+        public LogSink(string logPath, string errorPath, long maxBytes, Action<string, bool>? onPhase)
         {
             _logPath = logPath;
             _errorPath = errorPath;
             _maxBytes = maxBytes;
-            _rebuilds = watch ? new RebuildDetector() : null;
+            _onPhase = onPhase;
+            _rebuilds = onPhase is null ? null : new RebuildDetector();
+            _phases = onPhase is null ? null : new WatchPhaseTracker();
             Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
             _log = Open(logPath);
             _errors = Open(errorPath);
@@ -236,6 +294,10 @@ public sealed class Supervisor
                 _log = Append(_log, _logPath, _logStamper, line, now);
                 if (error) {
                     _errors = Append(_errors, _errorPath, _errorStamper, line, now);
+                }
+
+                if (_phases?.Read(line) == true) {
+                    _onPhase!(_phases.Phase, _phases.LastBuildFailed);
                 }
             }
         }

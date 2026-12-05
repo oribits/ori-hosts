@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using OriHosts.Launch;
 
 namespace OriHosts.Tools;
 
@@ -75,7 +76,8 @@ public static partial class BuildDiagnostics
 
     private static BuildDiagnostic? Read(string line)
     {
-        Match match = Diagnostic().Match(line.TrimEnd('\r'));
+        // dotnet watch reports the errors of a change it could not apply itself: "dotnet watch ❌ <the error>".
+        Match match = Diagnostic().Match((WatchOutput.Message(line) ?? line).TrimEnd('\r'));
         if (!match.Success) {
             return null;
         }

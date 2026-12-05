@@ -357,14 +357,24 @@ public static partial class ReadCommands
             }
 
             Line("Started by", host.Launcher.Kind + (host.Launcher.Pid is { } launcher ? $" (pid {launcher})" : ""));
-            Line("Runs", host.App);
-            if (File.Exists(host.App)) {
-                DateTime built = File.GetLastWriteTime(host.App);
-                Line("Built", $"{built:yyyy-MM-dd HH:mm} ({Render.Span(now - built)} ago)");
+            if (host.WatchPhase is { } phase) {
+                Line("Watch", phase + (host.LastBuildFailed ? "; the last change did not build" : ""), host.LastBuildFailed ? "red" : "");
             }
 
-            if (Configuration().Match(host.App) is { Success: true } configuration) {
-                Line("Configuration", configuration.Groups[1].Value);
+            if (host.Pending) {
+                // No app yet: the pid is the dotnet run or watch, and there is nothing built to show.
+                Line("App", "none yet (the pid is its dotnet run or watch)");
+            }
+            else {
+                Line("Runs", host.App);
+                if (File.Exists(host.App)) {
+                    DateTime built = File.GetLastWriteTime(host.App);
+                    Line("Built", $"{built:yyyy-MM-dd HH:mm} ({Render.Span(now - built)} ago)");
+                }
+
+                if (Configuration().Match(host.App) is { Success: true } configuration) {
+                    Line("Configuration", configuration.Groups[1].Value);
+                }
             }
 
             Line("Resources", $"{host.MemoryMb:N0} MB, {host.Threads} threads, {host.Handles:N0} handles, CPU {Render.Span(host.CpuTime)}");

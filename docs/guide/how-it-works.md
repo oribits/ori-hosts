@@ -52,6 +52,14 @@ Its address comes from the launch profile whose ports it listens on, https first
 `dotnet run` or `dotnet watch` above it; stopping a host also ends that launcher, so `dotnet watch` does not start
 it again.
 
+A host `orihosts` started is listed before there is an app to find: while it builds, after its first build failed
+under watch, and while `dotnet watch` waits for a file to change after the app ended. It is found through its
+record, whose supervisor and `dotnet run` or `dotnet watch` both still run, the second under the first, with no
+.NET app under them. Such a host is pending: its pid is the `dotnet run` or `dotnet watch`, it has no address or
+ports, it is not asked for its health, and its status is `building`, `build failed` or `waiting`. It can be stopped
+and restarted like any host. `clean` keeps its `bin` and `obj` folders, and `watch` does not report it as stopped
+and started again when its app appears.
+
 ## The catalog
 
 The catalog is the list of projects that can be started. `orihosts scan` builds it by walking your `roots`:
@@ -98,8 +106,29 @@ The supervisor:
   the host's `env` from `orihosts.json`;
 - starts the host and writes its output to the log files, each line with its time;
 - puts the host in a Windows job that ends every process in it when the supervisor ends, so nothing is left behind;
-- records the host's state: name, project, profile, watch, pids and log files;
+- records the host's state: name, project, profile, watch, pids and log files, first before it starts the host so
+  that a host that is building can be found;
+- under watch, records what `dotnet watch` last said (see below);
 - listens on a named pipe, open to the current user only, for a request to stop.
+
+Under watch, the supervisor reads `dotnet watch`'s own lines and keeps a phase in the record:
+
+| Phase | After `dotnet watch` said |
+|---|---|
+| `building` | Nothing yet, or a rebuild began after a change. |
+| `running` | Its changes were applied, or there were none to apply. |
+| `build-failed` | The build failed, and it waits for a fix. No app runs. |
+| `waiting` | The app ended, and it waits for a file to change. |
+
+When a change does not compile while the app runs, `dotnet watch` keeps the app with the code from before the
+change. The phase stays `running` and the record says the last change did not build, until a later change builds.
+`dotnet watch` prints nothing when the app first comes up, so an app that started after the phase was last set
+counts as `running`. A record written by an older `orihosts` has no phase and reads as `building`.
+
+`start` and `wait` use the phase: a build that failed ends the wait at once with `build-failed` and the build
+errors since the last rebuild, instead of waiting out the timeout while `dotnet watch` waits for a fix. These
+depend on the wording of `dotnet watch`'s messages, which a later SDK may change; a message that is not recognised
+leaves the phase as it was.
 
 Because the supervisor is `orihosts` itself, run from the tool's folder, `dotnet tool update` cannot replace the
 tool's files while a host it started is running. Run `orihosts killall` first, stop any protected host the tool

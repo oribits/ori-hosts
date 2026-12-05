@@ -18,19 +18,31 @@ public static class Render
         HostStatus.Slow => "slow",
         HostStatus.NoAnswer => "no answer",
         HostStatus.NoPort => "no port",
+        HostStatus.Building => "building",
+        HostStatus.BuildFailed => "build failed",
+        HostStatus.Waiting => "waiting",
         _ => "unknown",
     };
 
     /// <summary>The health of a host as console markup.</summary>
-    public static string Health(RunningHost host) => host.Status switch {
-        HostStatus.Up => $"[green]● {host.Health?.Code}[/] {host.Health?.Ms} ms",
-        HostStatus.Running => "[green]● running[/]",
-        HostStatus.Error => $"[red]● {host.Health?.Code}[/] {host.Health?.Ms} ms",
-        HostStatus.Slow => "[yellow]● slow[/]",
-        HostStatus.NoAnswer => "[yellow]● no answer[/]",
-        HostStatus.NoPort => "[grey]○ no port[/]",
-        _ => "",
-    };
+    public static string Health(RunningHost host)
+    {
+        string health = host.Status switch {
+            HostStatus.Up => $"[green]● {host.Health?.Code}[/] {host.Health?.Ms} ms",
+            HostStatus.Running => "[green]● running[/]",
+            HostStatus.Error => $"[red]● {host.Health?.Code}[/] {host.Health?.Ms} ms",
+            HostStatus.Slow => "[yellow]● slow[/]",
+            HostStatus.NoAnswer => "[yellow]● no answer[/]",
+            HostStatus.NoPort => "[grey]○ no port[/]",
+            HostStatus.Building => "[grey]○ building[/]",
+            HostStatus.BuildFailed => "[red]● build failed[/]",
+            HostStatus.Waiting => "[yellow]○ waiting for a change[/]",
+            _ => "",
+        };
+
+        // Under watch, a change that did not build leaves the app running the code from before it.
+        return host.LastBuildFailed ? health + " [red](last change did not build)[/]" : health;
+    }
 
     public static string Address(RunningHost host) =>
         host.Url is { } url ? url.TrimEnd('/') :

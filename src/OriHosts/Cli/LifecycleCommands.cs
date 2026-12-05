@@ -51,13 +51,15 @@ public static class LifecycleCommands
         var timeout = new Option<int?>("--timeout") {
             Description = "Seconds to wait for it to answer (default: start.timeoutSec in the config).",
         };
+        Option<bool> healthy = HealthyOption();
         var command = new Command("start", "Start a project hidden, with its output in a log, and wait until it answers.")
         {
-            name, profile, watch, noBuild, noWait, open, timeout, Force, DryRun, Json,
+            name, profile, watch, noBuild, noWait, open, timeout, healthy, Force, DryRun, Json,
         };
         command.SetAction((parse, cancellation) => {
             context.JsonMode = parse.GetValue(Json);
             return context.RunAsync(async () => {
+                EnsureWaits(parse.GetValue(healthy), parse.GetValue(noWait));
                 await StartAsync(
                     context,
                     parse.GetValue(name)!,
@@ -70,6 +72,7 @@ public static class LifecycleCommands
                     },
                     parse.GetValue(noWait),
                     parse.GetValue(timeout),
+                    parse.GetValue(healthy),
                     parse.GetValue(DryRun),
                     cancellation);
                 return Report(context);
@@ -84,9 +87,24 @@ public static class LifecycleCommands
     /// </summary>
     internal static int Report(CliContext context)
     {
-        int exit = context.Results.Count == 0 ? ExitCodes.Ok : context.Results.Max(r => ActionOutcomes.ExitCodeOf(r.Outcome));
+        int exit = context.Results.Count == 0 ? ExitCodes.Ok : context.Results.Max(r => ActionOutcomes.ExitCodeOf(r.Outcome, r.Action));
         context.WriteDocument(exit);
         return exit;
+    }
+
+    /// <summary>
+    /// The --healthy option: ready means an answer below 500, and a server error until the time runs out is a failure.
+    /// </summary>
+    internal static Option<bool> HealthyOption() => new("--healthy") {
+        Description = "Ready means an answer below 500; answering with server errors (5xx) until the time runs out is a failure.",
+    };
+
+    /// <summary>--healthy is about what the wait waits for, so there must be one.</summary>
+    internal static void EnsureWaits(bool healthy, bool noWait)
+    {
+        if (healthy && noWait) {
+            throw new CliException("--healthy is about the wait, and --no-wait skips it: use one or the other.", ExitCodes.Usage);
+        }
     }
 
     internal static Task<HostActionJson> StartAsync(
@@ -95,10 +113,21 @@ public static class LifecycleCommands
         StartOptions options,
         bool noWait,
         int? timeout,
+        bool healthy,
         bool dryRun,
         CancellationToken cancellation,
         string action = "start") =>
-        StartAsync(context, name, () => context.Lifecycle.Prepare(name, options), options, noWait, timeout, dryRun, action, cancellation);
+        StartAsync(
+            context,
+            name,
+            () => context.Lifecycle.Prepare(name, options),
+            options,
+            noWait,
+            timeout,
+            healthy,
+            dryRun,
+            action,
+            cancellation);
 
     internal static Task<HostActionJson> StartAsync(
         CliContext context,
@@ -106,6 +135,7 @@ public static class LifecycleCommands
         StartOptions options,
         bool noWait,
         int? timeout,
+        bool healthy,
         bool dryRun,
         CancellationToken cancellation,
         string action = "start") =>
@@ -116,6 +146,7 @@ public static class LifecycleCommands
             options,
             noWait,
             timeout,
+            healthy,
             dryRun,
             action,
             cancellation);
@@ -131,6 +162,7 @@ public static class LifecycleCommands
         StartOptions options,
         bool noWait,
         int? timeout,
+        bool healthy,
         bool dryRun,
         string action,
         CancellationToken cancellation)
@@ -203,15 +235,39 @@ public static class LifecycleCommands
 
         int limit = timeout ?? context.Workspace.Config.Start.TimeoutSec;
         StartupResult result = await context.Lifecycle.WaitAsync(
-            launched,
-            TimeSpan.FromSeconds(limit),
+            WaitTarget.From(launched),
+            new WaitOptions(TimeSpan.FromSeconds(limit), healthy),
             (phase, changed) => console.Markup(changed ? $"  [grey]{phase}…[/]" : "[grey].[/]"),
             cancellation);
         console.WriteLine();
+        HostActionJson settled = Settle(context, plan.Name, action, plan.Log, plan.Profile, result, limit);
+        if (options.Open && result is { Outcome: StartupOutcome.Up, Host.Url: { } url } && UrlPorts.IsLoopback(url)) {
+            // As localhost: a wildcard address such as http://*:5000 is nothing a browser can open.
+            Process.Start(new ProcessStartInfo(UrlPorts.ToLocalUri(url)!.ToString()) { UseShellExecute = true })?.Dispose();
+        }
 
+        return settled;
+    }
+
+    /// <summary>
+    /// Says how a wait for a host ended (after a start, or for 'wait'), and keeps the result for the report. A start
+    /// that ends well is started, a wait ready; a failure carries the build errors and the last lines of the log.
+    /// </summary>
+    internal static HostActionJson Settle(
+        CliContext context,
+        string name,
+        string action,
+        string? log,
+        string? profile,
+        StartupResult result,
+        int limit)
+    {
+        IAnsiConsole console = context.Progress;
         long elapsedMs = (long)result.Elapsed.TotalMilliseconds;
+        string elapsed = Render.Span(result.Elapsed);
+        string good = action == "wait" ? ActionOutcomes.Ready : ActionOutcomes.Started;
         HostActionJson Outcome(string outcome, string message) => context.Record(new HostActionJson(
-            plan.Name,
+            name,
             action,
             outcome,
             Pid: result.Host?.Pid,
@@ -219,62 +275,112 @@ public static class LifecycleCommands
             Urls: result.Host?.Urls,
             Status: result.Host is { } h ? Render.StatusName(h.Status) : null,
             HealthCode: result.Host?.Health?.Code,
-            Profile: plan.Profile,
-            Log: plan.Log,
+            Profile: profile,
+            Log: log,
             ElapsedMs: elapsedMs,
             Message: message));
 
+        HostActionJson Failure(string outcome, string message, bool lastBuild)
+        {
+            (IReadOnlyList<BuildDiagnostic> errors, IReadOnlyList<string> tail) = Evidence(context, log, lastBuild);
+            context.Error(message);
+            return context.Record(new HostActionJson(
+                name,
+                action,
+                outcome == ActionOutcomes.Failed && errors.Count > 0 ? ActionOutcomes.BuildFailed : outcome,
+                Pid: result.Host?.Pid,
+                Status: result.Host is { } h ? Render.StatusName(h.Status) : null,
+                Profile: profile,
+                Log: log,
+                ElapsedMs: elapsedMs,
+                Message: message,
+                Errors: errors.Count > 0 ? errors : null,
+                LogTail: tail));
+        }
+
+        string whole = log is null ? "" : $" The whole output is in {log}.";
         switch (result.Outcome) {
             case StartupOutcome.Up:
                 RunningHost host = result.Host!;
-                string up = $"{plan.Name} is up at {host.Url} ({host.Health?.Code}) after {Render.Span(result.Elapsed)}.";
+                string up = $"{name} is up at {host.Url} ({host.Health?.Code}) after {elapsed}.";
                 console.MarkupLineInterpolated($"[green]{up}[/]");
-                if (options.Open && UrlPorts.IsLoopback(host.Url)) {
-                    // As localhost: a wildcard address such as http://*:5000 is nothing a browser can open.
-                    Process.Start(new ProcessStartInfo(UrlPorts.ToLocalUri(host.Url)!.ToString()) { UseShellExecute = true })?.Dispose();
-                }
-
-                return Outcome(ActionOutcomes.Started, up);
+                return Outcome(good, up);
 
             case StartupOutcome.Running:
-                string elapsed = Render.Span(result.Elapsed);
-                string running = $"{plan.Name} is running (pid {result.Host!.Pid}) after {elapsed}.";
+                string running = $"{name} is running (pid {result.Host!.Pid}) after {elapsed}.";
                 console.MarkupLineInterpolated($"[green]{running}[/] It listens on no port.");
-                return Outcome(ActionOutcomes.Started, running + " It listens on no port.");
+                return Outcome(good, running + " It listens on no port.");
+
+            case StartupOutcome.BuildFailed when result.Host is { Pending: false }:
+                return Failure(
+                    ActionOutcomes.BuildFailed,
+                    $"{name}'s last change did not build; it runs the code from before it, and dotnet watch waits for a fix.{whole}",
+                    lastBuild: true);
+
+            case StartupOutcome.BuildFailed:
+                return Failure(
+                    ActionOutcomes.BuildFailed,
+                    $"{name} did not build; dotnet watch waits for a fix.{whole}",
+                    lastBuild: true);
+
+            case StartupOutcome.Failed when result.Host is { Status: HostStatus.Waiting }:
+                return Failure(
+                    ActionOutcomes.Failed,
+                    $"{name}'s app ended; dotnet watch waits for a file to change before it starts it again.{whole}",
+                    lastBuild: true);
+
+            case StartupOutcome.Failed when action == "wait":
+                return Failure(ActionOutcomes.Failed, $"{name} ended after {elapsed} without becoming ready.{whole}", lastBuild: false);
 
             case StartupOutcome.Failed:
-                // The lines a person sees, and the build errors among the whole output: without their times, masked like
-                // every log shown.
-                static string Shown(string line) => Redactor.Redact(LogLine.Parse(line).Text).Value;
-                IReadOnlyList<string> tail = [.. LogTailer.Tail(plan.Log, 15).Select(Shown)];
-                if (!context.JsonMode) {
-                    foreach (string line in tail) {
-                        context.Output.WriteLine(line);
-                    }
-                }
+                return Failure(ActionOutcomes.Failed, $"{name} stopped after {elapsed} without starting.{whole}", lastBuild: false);
 
-                IReadOnlyList<BuildDiagnostic> errors =
-                    BuildDiagnostics.Errors(LogTailer.Tail(plan.Log, 2000).Select(Shown));
-                string failed = $"{plan.Name} stopped after {Render.Span(result.Elapsed)} without starting. " +
-                    $"The whole output is in {plan.Log}.";
-                context.Error(failed);
-                return context.Record(new HostActionJson(
-                    plan.Name,
-                    action,
-                    errors.Count > 0 ? ActionOutcomes.BuildFailed : ActionOutcomes.Failed,
-                    Profile: plan.Profile,
-                    Log: plan.Log,
-                    ElapsedMs: elapsedMs,
-                    Message: failed,
-                    Errors: errors.Count > 0 ? errors : null,
-                    LogTail: tail));
+            case StartupOutcome.Unhealthy:
+                string unhealthy = $"{name} answers {result.Host?.Health?.Code} at {result.Host?.Url}, a server error, " +
+                    $"after {limit} s; it keeps running. 'orihosts logs {name}' shows why.";
+                context.Error(unhealthy);
+                return Outcome(ActionOutcomes.Unhealthy, unhealthy);
 
             default:
-                string still = $"{plan.Name} is still {result.Phase} after {limit} s; it keeps going. " +
-                    $"'orihosts logs {plan.Name} --follow' shows its output.";
+                string still = $"{name} is still {result.Phase} after {limit} s; it keeps going. " +
+                    $"'orihosts logs {name} --follow' shows its output.";
                 context.Warn(still);
                 return Outcome(ActionOutcomes.TimedOut, still);
         }
+    }
+
+    /// <summary>
+    /// The build errors in a host's log and its last lines, as a person sees them: without their times, masked like
+    /// every log shown. In text mode the lines are printed. With <paramref name="lastBuild"/> the errors are read from
+    /// the last start or rebuild on, so that an error fixed since is not reported.
+    /// </summary>
+    private static (IReadOnlyList<BuildDiagnostic> Errors, IReadOnlyList<string> Tail) Evidence(
+        CliContext context,
+        string? log,
+        bool lastBuild)
+    {
+        if (log is null) {
+            return ([], []);
+        }
+
+        static string Shown(string line) => Redactor.Redact(line).Value;
+        IReadOnlyList<string> tail = [.. LogTailer.Tail(log, 15).Select(line => Shown(LogLine.Parse(line).Text))];
+        if (!context.JsonMode) {
+            foreach (string line in tail) {
+                context.Output.WriteLine(line);
+            }
+        }
+
+        IEnumerable<string> lines = LogTailer.Tail(log, 2000).Select(line => LogLine.Parse(line).Text);
+        if (lastBuild) {
+            DateTimeOffset? started = LogTailer.MarkerTime(log, LogMarker.Start);
+            LogMarker marker = LogTailer.MarkerTime(log, LogMarker.Rebuild) >= started ? LogMarker.Rebuild : LogMarker.Start;
+            if (LogTailer.SinceMarker(log, marker, 2000, out _) is { } since) {
+                lines = since.Select(line => line.Text);
+            }
+        }
+
+        return (BuildDiagnostics.Errors(lines.Select(Shown)), tail);
     }
 
     private static Command Stop(CliContext context)
@@ -400,15 +506,24 @@ public static class LifecycleCommands
         var name = new Argument<string>("name") { Description = "The host to restart." };
         var noBuild = new Option<bool>("--no-build") { Description = "Skip the build." };
         var open = new Option<bool>("--open") { Description = "Open it in the browser when it answers." };
+        var timeout = new Option<int?>("--timeout") {
+            Description = "Seconds to wait for it to answer (default: start.timeoutSec in the config).",
+        };
+        Option<bool> healthy = HealthyOption();
         var command = new Command(
             "restart",
-            "Stop a host and start it again with the same profile (and watch, if it had it).") { name, noBuild, open, Force, DryRun, Json };
+            "Stop a host and start it again with the same profile (and watch, if it had it).")
+        {
+            name, noBuild, open, timeout, healthy, Force, DryRun, Json,
+        };
         command.SetAction((parse, cancellation) => {
             context.JsonMode = parse.GetValue(Json);
             return context.RunAsync(async () => {
                 string wanted = parse.GetValue(name)!;
                 bool force = parse.GetValue(Force);
                 bool dryRun = parse.GetValue(DryRun);
+                int? limit = parse.GetValue(timeout);
+                bool healthyOnly = parse.GetValue(healthy);
                 var options = new StartOptions { NoBuild = parse.GetValue(noBuild), Open = parse.GetValue(open), Force = force };
                 IReadOnlyList<RunningHost> found = context.Workspace.SelectOneRunning(
                     await context.Workspace.RunningAsync(health: false, cancellation: cancellation),
@@ -421,7 +536,7 @@ public static class LifecycleCommands
 
                 if (found.Count == 0) {
                     context.Progress.MarkupLineInterpolated($"{wanted} is not running; starting it.");
-                    await StartAsync(context, wanted, options, noWait: false, timeout: null, dryRun, cancellation, "restart");
+                    await StartAsync(context, wanted, options, noWait: false, limit, healthyOnly, dryRun, cancellation, "restart");
                     return Report(context);
                 }
 
@@ -472,10 +587,19 @@ public static class LifecycleCommands
 
                 context.Progress.MarkupLineInterpolated($"Stopped {host.Name} (pid {host.Pid}).");
                 if (entry is null) {
-                    await StartAsync(context, host.Name, options, noWait: false, timeout: null, dryRun: false, cancellation, "restart");
+                    await StartAsync(
+                        context,
+                        host.Name,
+                        options,
+                        noWait: false,
+                        limit,
+                        healthyOnly,
+                        dryRun: false,
+                        cancellation,
+                        "restart");
                 }
                 else {
-                    await StartAsync(context, entry, options, noWait: false, timeout: null, dryRun: false, cancellation, "restart");
+                    await StartAsync(context, entry, options, noWait: false, limit, healthyOnly, dryRun: false, cancellation, "restart");
                 }
 
                 return Report(context);

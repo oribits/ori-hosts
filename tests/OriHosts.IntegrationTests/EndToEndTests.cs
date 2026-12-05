@@ -157,5 +157,79 @@ public sealed class EndToEndTests : IDisposable
         Assert.Contains("without starting", started.Error);
     }
 
+    [Fact]
+    public void Wait_waits_for_a_host_started_without_waiting()
+    {
+        if (!OperatingSystem.IsWindows()) {
+            return;
+        }
+
+        string project = Path.Combine(_repo, "samples", "Sample.Worker");
+        try {
+            (int ExitCode, string Output) started = Tool("start", project, "--no-build", "--no-wait");
+            Assert.True(started.ExitCode == 0, started.Output);
+
+            (int ExitCode, string Output, string Error) waited = ToolApart("wait", "Sample.Worker", "--timeout", "90", "--json");
+            Assert.True(waited.ExitCode == 0, waited.Output + waited.Error);
+            using JsonDocument document = JsonDocument.Parse(waited.Output);
+            JsonElement result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+            Assert.Equal("ready", result.GetProperty("outcome").GetString());
+
+            Assert.Equal(0, Tool("stop", "Sample.Worker").ExitCode);
+        }
+        finally {
+            Tool("stop", "Sample.Worker", "--now");
+        }
+    }
+
+    [Fact]
+    public void A_watch_whose_first_build_fails_says_so_at_once_and_stops()
+    {
+        if (!OperatingSystem.IsWindows()) {
+            return;
+        }
+
+        // A web project that does not compile; dotnet watch builds it, fails and waits for a fix.
+        _temp.Write(
+            Path.Combine("acme", "Properties", "launchSettings.json"),
+            """{ "profiles": { "run": { "commandName": "Project" } } }""");
+        _temp.Write(Path.Combine("acme", "Program.cs"), "var app = WebApplication.Create(args)\napp.Run();\n");
+        string project = _temp.Write(
+            Path.Combine("acme", "Acme.Broken.csproj"),
+            """
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+              </PropertyGroup>
+            </Project>
+            """);
+        try {
+            var clock = Stopwatch.StartNew();
+            (int ExitCode, string Output, string Error) started = ToolApart("start", project, "--watch", "--timeout", "150", "--json");
+
+            Assert.True(started.ExitCode == 1, started.Output + started.Error);
+            using JsonDocument document = JsonDocument.Parse(started.Output);
+            JsonElement result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+            Assert.Equal("build-failed", result.GetProperty("outcome").GetString());
+            Assert.Contains(
+                result.GetProperty("errors").EnumerateArray(),
+                error => error.GetProperty("file").GetString()!.EndsWith("Program.cs", StringComparison.OrdinalIgnoreCase));
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(140), $"it took {clock.Elapsed}");   // it did not wait out the time
+
+            // The watch goes on, waiting for a fix: it is listed, and stops like any host.
+            (int ExitCode, string Output) listed = Tool("list", "Acme.Broken", "--no-health", "--json");
+            Assert.Contains("\"pending\": true", listed.Output);
+            Assert.Contains("\"status\": \"build failed\"", listed.Output);
+
+            (int ExitCode, string Output) stopped = Tool("stop", "Acme.Broken");
+            Assert.True(stopped.ExitCode == 0, stopped.Output);
+            Assert.DoesNotContain("Acme.Broken", Tool("list", "--no-health", "--json").Output);
+        }
+        finally {
+            Tool("stop", "Acme.Broken", "--now");
+        }
+    }
+
     public void Dispose() => _temp.Dispose();
 }

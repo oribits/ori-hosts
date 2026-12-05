@@ -180,6 +180,35 @@ public sealed class DashboardTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_host_started_and_not_up_yet_is_listed_as_pending()
+    {
+        // acme, started by orihosts: its supervisor (90) and the dotnet run under it (91), which still builds.
+        _temp.CreateFolder(Path.Combine("code", "acme", ".git"));
+        string project = _temp.WriteProject(Path.Combine("code", "acme"), "Acme.Api", "http://localhost:7901");
+        _processes.Add(90, _temp.PathTo("tools", "orihosts.exe"));
+        _processes.Add(91, _temp.PathTo("sdk", "dotnet.exe"), $"dotnet run --project {project}", parent: 90);
+        _killer.Running.UnionWith([90, 91]);
+        new RunStateStore(_paths.StateDir).Save(new RunState {
+            Id = RunStateStore.IdFor("acme"),
+            Name = "acme",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Log = Path.Combine(_paths.LogDir, "acme.log"),
+            ErrorLog = Path.Combine(_paths.LogDir, "acme.err.log"),
+            SupervisorPid = 90,
+            ChildPid = 91,
+        });
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/hosts"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"pid\":91,", body);
+        Assert.Contains("\"status\":\"building\"", body);
+        Assert.Contains("\"pending\":true", body);
+        Assert.DoesNotContain("\"watch\"", body);   // a dotnet run has no watch phase
+    }
+
+    [Fact]
     public async Task Changes_need_a_post_from_the_dashboard_s_own_page()
     {
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(Request(HttpMethod.Post, "/api/hosts/41/stop", header: false))).Status);

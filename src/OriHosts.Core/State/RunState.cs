@@ -25,6 +25,22 @@ public sealed record RunState
     public string? Pipe { get; init; }
     public bool Exited { get; init; }
     public int? ExitCode { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch, what watch last said of the host (see <see cref="OriHosts.Launch.WatchPhase"/>): building, running,
+    /// build-failed or waiting. Null without watch, and in a record from a supervisor that did not keep it: a reader
+    /// takes that as building, never as failed.
+    /// </summary>
+    public string? Phase { get; init; }
+
+    /// <summary>When <see cref="Phase"/> last changed.</summary>
+    public DateTimeOffset? PhaseAt { get; init; }
+
+    /// <summary>
+    /// Under dotnet watch: the last change did not build, and the app goes on running the code from before it. Cleared
+    /// by the next change that builds.
+    /// </summary>
+    public bool LastBuildFailed { get; init; }
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]

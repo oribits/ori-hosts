@@ -1,6 +1,7 @@
 using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
+using OriHosts.Launch;
 using OriHosts.Platform;
 using OriHosts.State;
 
@@ -286,6 +287,109 @@ public class DiscoveryTests
 
         Assert.DoesNotContain("made-up-key-123", shown);
         Assert.Contains("--api-key", shown);
+    }
+
+    /// <summary>
+    /// A run of shop this tool started: its supervisor (pid 200) and the dotnet watch under it (201), with a record that
+    /// says what watch last said.
+    /// </summary>
+    private RunState StartedShop(string? phase, bool watch = true, bool lastBuildFailed = false)
+    {
+        Process(200, @"C:\Tools\orihosts\orihosts.exe");
+        Process(201, Dotnet, @"dotnet watch --non-interactive run --project C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj", parent: 200);
+        var state = new RunState {
+            Id = "shop",
+            Name = "shop",
+            Project = @"C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj",
+            WorkingDirectory = @"C:\Code\Acme\shop\src\Shop.Web",
+            Profile = "https",
+            Watch = watch,
+            Log = "shop.log",
+            ErrorLog = "shop.err.log",
+            SupervisorPid = 200,
+            ChildPid = 201,
+            Phase = phase,
+            PhaseAt = new DateTimeOffset(T0),
+            LastBuildFailed = lastBuildFailed,
+        };
+        _started.Add(state);
+        return state;
+    }
+
+    [Fact]
+    public void A_started_host_with_no_app_yet_is_listed_as_building()
+    {
+        Shop();
+        StartedShop(WatchPhase.Building);
+
+        RunningHost host = Assert.Single(Discover());
+
+        Assert.Equal(("shop", 201, HostKind.Dev, HostStatus.Building), (host.Name, host.Pid, host.Kind, host.Status));
+        Assert.True(host.Pending);
+        Assert.Equal(200, host.SupervisorPid);
+        Assert.Equal(WatchPhase.Building, host.WatchPhase);
+        Assert.Equal(Launcher.DotnetWatch, host.Launcher.Kind);
+        Assert.Equal("https", host.Profile);
+        Assert.Empty(host.Urls);                  // nothing listens yet
+        Assert.Equal(@"C:\Code\Acme\shop\src\Shop.Web\Shop.Web.csproj", host.Entry!.ProjectFile);
+    }
+
+    [Fact]
+    public void A_watch_whose_build_failed_says_so()
+    {
+        Shop();
+        StartedShop(WatchPhase.BuildFailed);
+
+        RunningHost host = Assert.Single(Discover());
+
+        Assert.Equal((HostStatus.BuildFailed, WatchPhase.BuildFailed), (host.Status, host.WatchPhase));
+        Assert.True(host.Pending);
+    }
+
+    [Fact]
+    public void A_record_from_an_older_supervisor_reads_as_building_never_as_failed()
+    {
+        Shop();
+        StartedShop(phase: null);
+        Assert.Equal((HostStatus.Building, WatchPhase.Building), (Discover()[0].Status, Discover()[0].WatchPhase));
+
+        _started.Clear();
+        StartedShop(phase: null, watch: false);
+        RunningHost run = Assert.Single(Discover());
+        Assert.Equal(HostStatus.Building, run.Status);
+        Assert.Null(run.WatchPhase);
+    }
+
+    [Fact]
+    public void An_app_under_its_supervisor_is_no_longer_pending_and_carries_its_watch_phase()
+    {
+        Shop();
+        StartedShop(WatchPhase.Building, lastBuildFailed: true);
+        Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe", parent: 201, startedAfterMinutes: 1, ports: [7462]);
+
+        RunningHost app = Assert.Single(Discover());
+
+        Assert.Equal(202, app.Pid);
+        Assert.False(app.Pending);
+        Assert.Equal(200, app.SupervisorPid);
+
+        // The record still says building from before the app started: that build made the app.
+        Assert.Equal(WatchPhase.Running, app.WatchPhase);
+        Assert.True(app.LastBuildFailed);
+    }
+
+    [Fact]
+    public void A_record_whose_supervisor_is_gone_or_whose_pid_was_reused_is_no_host()
+    {
+        Shop();
+        StartedShop(WatchPhase.Building);
+        _processes.Remove(200);
+        Assert.Empty(Discover());
+
+        // The pid of the dotnet watch went to another process, which the supervisor did not start.
+        Process(200, @"C:\Tools\orihosts\orihosts.exe");
+        Process(201, Dotnet, "dotnet build", parent: 1);
+        Assert.Empty(Discover());
     }
 
     [Fact]
