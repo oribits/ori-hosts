@@ -1,5 +1,6 @@
 using System.CommandLine;
 using System.Text;
+using OriHosts.Launch;
 using Spectre.Console;
 
 namespace OriHosts.Cli;
@@ -11,7 +12,8 @@ public static class CliApp
         string[] args,
         Func<HostWorkspace>? factory = null,
         IAnsiConsole? console = null,
-        TextWriter? output = null)
+        TextWriter? output = null,
+        IDetachedSpawner? spawner = null)
     {
         if (console is null) {
             Console.OutputEncoding = Encoding.UTF8;
@@ -34,7 +36,8 @@ public static class CliApp
             factory ?? (() => HostWorkspace.Create()),
             console ?? AnsiConsole.Console,
             output ?? Console.Out,
-            errors);
+            errors,
+            spawner);
 
         RootCommand root = Build(context);
         int routed = await context.RunAsync(() => Task.FromResult(Route(args, root, context, out args)));
@@ -61,10 +64,13 @@ public static class CliApp
         DashboardCommands.AddTo(root, context);
         EfCommands.AddTo(root, context);
 
-        // Every argument called "name" takes a host or project name: offer the known ones on Tab.
-        foreach (Argument? argument in root.Subcommands.SelectMany(c => c.Arguments).Where(a => a.Name == "name")) {
-            argument.CompletionSources.Add(_ => context.NamesForCompletion());
-            argument.HelpName = "name";   // or help would list every name in place of the word
+        // Every argument called "name" takes a host or project name, and "targets" (up, down, build) hosts or groups.
+        foreach (Argument? argument in root.Subcommands.SelectMany(c => c.Arguments).Where(a => a.Name is "name" or "targets")) {
+            if (argument.Name == "name") {
+                // Offer the known names on Tab; "targets" does that itself, with a help name of its own.
+                argument.CompletionSources.Add(_ => context.NamesForCompletion());
+                argument.HelpName = "name";   // or help would list every name in place of the word
+            }
 
             // A mistyped option must not be taken for a host's name and answered with "no host matches".
             argument.Validators.Add(result => {

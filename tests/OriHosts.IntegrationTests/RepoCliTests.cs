@@ -146,6 +146,21 @@ public sealed class RepoCliTests : IDisposable
         Assert.Single(_runner.Calls);
     }
 
+    [Theory]
+    [InlineData("up")]
+    [InlineData("down")]
+    [InlineData("build")]
+    public async Task A_mistyped_option_is_not_taken_for_a_host_or_group(string command)
+    {
+        Run("Shop.Api", 51);
+
+        // Without the check, "--nope" would be one name from outside the repository and fail as "no host matches".
+        Assert.Equal(ExitCodes.Usage, await RunAsync(command, "--nope"));
+
+        Assert.Empty(_runner.Calls);
+        Assert.Empty(_killer.Killed);
+    }
+
     [Fact]
     public async Task Config_validate_says_what_is_wrong()
     {

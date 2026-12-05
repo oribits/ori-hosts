@@ -541,10 +541,9 @@ public sealed class DashboardServer : IAsyncDisposable
                     entry.ProjectDir,
                     TimeSpan.FromMinutes(10)));
                 if (!result.Succeeded) {
-                    string? error = (result.Output + "\n" + result.Error)
-                        .Split('\n')
-                        .Select(l => l.Trim())
-                        .FirstOrDefault(l => l.Contains(": error ", StringComparison.Ordinal));
+                    string? error = BuildDiagnostics.Errors((result.Output + "\n" + result.Error).Split('\n'))
+                        .FirstOrDefault()?
+                        .ToString();
                     Note(
                         $"{entry.Name} did not build{(error is null ? $" (exit {result.ExitCode})" : $": {Redactor.Redact(error).Value}")}",
                         "error");

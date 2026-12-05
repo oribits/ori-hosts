@@ -27,12 +27,19 @@ public sealed class CliException : Exception
 public sealed class CliContext : IDisposable
 {
     private readonly Func<HostWorkspace> _factory;
+    private readonly IDetachedSpawner? _spawner;
     private HostWorkspace? _workspace;
     private HostLifecycle? _lifecycle;
 
-    public CliContext(Func<HostWorkspace> factory, IAnsiConsole console, TextWriter output, IAnsiConsole? errors = null)
+    public CliContext(
+        Func<HostWorkspace> factory,
+        IAnsiConsole console,
+        TextWriter output,
+        IAnsiConsole? errors = null,
+        IDetachedSpawner? spawner = null)
     {
         _factory = factory;
+        _spawner = spawner;
         Console = console;
         Output = output;
         Errors = errors ?? console;
@@ -43,7 +50,8 @@ public sealed class CliContext : IDisposable
     /// <summary>A workspace of its own for one piece of long-lived work (a dashboard request): the caller disposes it.</summary>
     public HostWorkspace NewWorkspace() => _factory();
 
-    public HostLifecycle Lifecycle => _lifecycle ??= new HostLifecycle(Workspace, DetachedSpawner.Create(), Self());
+    /// <summary>Starts and stops hosts; a test passes a spawner of its own, so nothing really starts.</summary>
+    public HostLifecycle Lifecycle => _lifecycle ??= new HostLifecycle(Workspace, _spawner ?? DetachedSpawner.Create(), Self());
 
     /// <summary>How to run this tool again: its own executable, or dotnet with its dll when run as 'dotnet orihosts'.</summary>
     internal static SelfCommand Self()
@@ -59,6 +67,21 @@ public sealed class CliContext : IDisposable
 
     /// <summary>Plain output for another program: JSON.</summary>
     public TextWriter Output { get; }
+
+    /// <summary>The command writes one JSON document to <see cref="Output"/> and nothing else there.</summary>
+    public bool JsonMode { get; set; }
+
+    /// <summary>
+    /// Where to say what is happening ("Starting shop..."): the normal console, or the error stream in JSON mode so
+    /// that the standard output holds the document alone.
+    /// </summary>
+    public IAnsiConsole Progress => JsonMode ? Errors : Console;
+
+    /// <summary>
+    /// What kind of failure <see cref="RunAsync"/> last turned into an exit code: not-found, usage, config, refused,
+    /// failed or interrupted; null when none.
+    /// </summary>
+    public string? LastFailureKind { get; private set; }
 
     /// <summary>The names to offer on Tab; nothing rather than an error when the config cannot be read.</summary>
     public IEnumerable<string> NamesForCompletion()
@@ -81,44 +104,61 @@ public sealed class CliContext : IDisposable
     /// <summary>Runs a command body, turning the failures a person can act on into a message and an exit code.</summary>
     public async Task<int> RunAsync(Func<Task<int>> body)
     {
+        LastFailureKind = null;
         try {
             return await body();
         }
         catch (CliException e) {
-            Error(e.Message);
-            return e.ExitCode;
+            return Fail(e.Message, e.ExitCode, KindOf(e.ExitCode));
         }
         catch (HostNotFoundException e) {
-            Error(e.Message);
-            return ExitCodes.Failed;
+            return Fail(e.Message, ExitCodes.Failed, "not-found");
         }
         catch (UsageException e) {
-            Error(e.Message);
-            return ExitCodes.Usage;
+            return Fail(e.Message, ExitCodes.Usage, "usage");
         }
         catch (HostRefusedException e) {
-            Error(e.Message);
-            return ExitCodes.Refused;
+            return Fail(e.Message, ExitCodes.Refused, "refused");
         }
         catch (ConfigException e) {
-            Error(e.Message);
-            return ExitCodes.Usage;
+            return Fail(e.Message, ExitCodes.Usage, "config");
         }
         catch (PlatformNotSupportedException e) {
-            Error(e.Message);
-            return ExitCodes.Failed;
+            return Fail(e.Message, ExitCodes.Failed, "failed");
         }
         catch (OperationCanceledException) {
             // Ctrl+C while waiting. Nothing is undone: a host that was starting keeps starting.
-            Warn("Interrupted. Hosts that were started keep running; 'orihosts list' shows them.");
-            return ExitCodes.Failed;
+            return Fail("Interrupted. Hosts that were started keep running; 'orihosts list' shows them.", ExitCodes.Failed, "interrupted");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) {
             // A file that is locked, missing or not ours, or a program that would not start: say so, without a stack trace.
-            Error(e.Message);
-            return ExitCodes.Failed;
+            return Fail(e.Message, ExitCodes.Failed, "failed");
         }
     }
+
+    /// <summary>
+    /// Reports a failure a person can act on and gives its exit code. The kind (not-found, usage, config, refused,
+    /// failed, interrupted) is kept for a command's JSON document; an interruption is a warning, not an error.
+    /// </summary>
+    private int Fail(string message, int code, string kind)
+    {
+        LastFailureKind = kind;
+        if (kind == "interrupted") {
+            Warn(message);
+        }
+        else {
+            Error(message);
+        }
+
+        return code;
+    }
+
+    /// <summary>The kind of failure a <see cref="CliException"/>'s exit code stands for.</summary>
+    private static string KindOf(int exitCode) => exitCode switch {
+        ExitCodes.Usage => "usage",
+        ExitCodes.Refused => "refused",
+        _ => "failed",
+    };
 
     public void Dispose() => _workspace?.Dispose();
 }
