@@ -17,7 +17,7 @@
          deterministic: source paths are mapped, and no path of the build machine ends up in the package. -->
     <DebugType>embedded</DebugType>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>Ori Bits LLC</Authors>
     <Company>Ori Bits LLC</Company>
     <Product>orihosts</Product>
