@@ -117,11 +117,16 @@ orihosts logs shop/api --since rebuild
 
 ## A wait says `dotnet watch` has not reacted to a file
 
-A file of the project was saved after the last rebuild, and `dotnet watch` did not react to it within 3 seconds:
-it may not watch that file (one the project leaves out), or it missed the save, as it can when the file is saved
-while it restarts the app. The wait ends as things are and names the file (with `--json`, in `unseenChange`); the
-host may still run the code from before it. Save the file again to have `dotnet watch` take it in, or restart the
-host with `orihosts restart <name>`.
+A source file of the project was saved after the last rebuild, and `dotnet watch` did not react to it within 3
+seconds: it may not watch that file (one the project leaves out), or it missed the save, as it can when the file is
+saved while it restarts the app. The wait ends as things are and names the file (with `--json`, in
+`unseenChange`); the host may still run the code from before it. Save the file again to have `dotnet watch` take it
+in, or restart the host with `orihosts restart <name>`.
+
+Only source files count: code, Razor, styles and scripts, resources, project and MSBuild files, by their extension.
+The files an app writes as it runs (logs, databases, uploads, anything under `App_Data`) never do, nor a `.json`,
+`.txt` or `.md`, nor a file whose time is ahead of the clock. The [`wait`](commands.md#wait) section has the whole
+rule.
 
 ## "... stopped ... without starting"
 

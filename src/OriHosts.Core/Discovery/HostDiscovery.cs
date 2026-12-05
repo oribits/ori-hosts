@@ -48,6 +48,7 @@ public sealed partial class HostDiscovery
         var hosts = new List<RunningHost>();
         IReadOnlyList<RunState> live = LiveStates(input);
         var withApp = new HashSet<RunState>();
+        var apps = new List<(ProcessInfo Process, string App, RunState? State, int Depth)>();
 
         foreach (ProcessInfo process in input.Processes.Values) {
             string? app = _identifier.AppPath(process);
@@ -60,10 +61,25 @@ public sealed partial class HostDiscovery
                 continue;
             }
 
-            // The record of the run it belongs to, when this tool started it: its app has come, whether listed or not.
-            RunState? state = StateOf(process, live, input.Processes);
+            // The record of the run it belongs to, when this tool started it.
+            RunState? state = StateOf(process, live, input.Processes, out int depth);
+            apps.Add((process, app, state, depth));
+        }
+
+        // A run's app is the .NET app nearest to the dotnet run or watch its supervisor started. Another one further
+        // down (a helper process the app started) belongs to that run: it is no host of its own, and never the app.
+        var runApps = apps
+            .Where(a => a.State is not null)
+            .GroupBy(a => a.State!)
+            .ToDictionary(g => g.Key, g => g.OrderBy(a => a.Depth).ThenBy(a => a.Process.Started).First().Process.Pid);
+
+        foreach ((ProcessInfo process, string app, RunState? state, _) in apps) {
             if (state is not null) {
-                withApp.Add(state);
+                if (runApps[state] != process.Pid) {
+                    continue;
+                }
+
+                withApp.Add(state);   // its app has come, whether listed or not
             }
 
             var ports = listeners[process.Pid].ToList();
@@ -99,15 +115,23 @@ public sealed partial class HostDiscovery
             child.ParentPid == s.SupervisorPid &&
             !(supervisor.Started > child.Started))];
 
-    /// <summary>The live record whose child is the process itself or above it; null for a process this tool did not start.</summary>
-    private static RunState? StateOf(ProcessInfo process, IReadOnlyList<RunState> live, IReadOnlyDictionary<int, ProcessInfo> processes)
+    /// <summary>
+    /// The live record whose child is the process itself or above it, and how many steps above (0 for the child
+    /// itself); null for a process this tool did not start.
+    /// </summary>
+    private static RunState? StateOf(
+        ProcessInfo process,
+        IReadOnlyList<RunState> live,
+        IReadOnlyDictionary<int, ProcessInfo> processes,
+        out int depth)
     {
+        depth = 0;
         if (live.Count == 0) {
             return null;
         }
 
         ProcessInfo current = process;
-        for (int depth = 0; depth < 8; depth++) {
+        for (; depth < 8; depth++) {
             if (live.FirstOrDefault(s => s.ChildPid == current.Pid) is { } state) {
                 return state;
             }
@@ -138,7 +162,7 @@ public sealed partial class HostDiscovery
         bool stale = phase is WatchPhase.Building or WatchPhase.Waiting &&
             appStarted is { } started &&
             state.PhaseAt is { } at &&
-            started > at.LocalDateTime;
+            started.ToUniversalTime() > at.UtcDateTime;   // in UTC: a change of the clock moves neither
         return stale ? WatchPhase.Running : phase;
     }
 

@@ -482,6 +482,45 @@ public class DiscoveryTests
     }
 
     [Fact]
+    public void A_helper_process_the_app_starts_is_neither_the_app_nor_a_host_of_its_own()
+    {
+        Shop();
+        StartedShop(WatchPhase.Running);
+
+        // The app (202) starts a .NET helper of its own (203) from its folder, which listens too; the helper's pid is
+        // lower, so that an order by pid alone would take it first.
+        Process(203, @"C:\Code\Acme\shop\src\Shop.Web\tools\helper\Shop.Helper.exe", parent: 202, startedAfterMinutes: 2, ports: [7885]);
+        Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 201, startedAfterMinutes: 1, ports: [7462]);
+
+        RunningHost app = Assert.Single(Discover());
+
+        Assert.Equal((202, 200, false), (app.Pid, app.SupervisorPid, app.Pending));
+        Assert.Equal([7462], app.Ports);
+    }
+
+    [Fact]
+    public void A_record_and_an_app_are_compared_in_utc_whatever_kind_of_time_the_app_has()
+    {
+        Shop();
+        RunState state = StartedShop(WatchPhase.Building);
+
+        // The app started a minute after the record says the build began: that build made it. Its start time is in
+        // UTC here, and the record's in another offset: the same instants either way.
+        var began = new DateTimeOffset(2026, 1, 5, 9, 0, 0, TimeSpan.FromHours(14));
+        _started[0] = state with { PhaseAt = began };
+        Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 201, ports: [7462]);
+        _processes[202] = _processes[202] with { Started = began.UtcDateTime.AddMinutes(1) };
+        _processes[200] = _processes[200] with { Started = began.UtcDateTime.AddMinutes(-1) };
+        _processes[201] = _processes[201] with { Started = began.UtcDateTime.AddMinutes(-1) };
+
+        Assert.Equal(WatchPhase.Running, Assert.Single(Discover()).WatchPhase);
+
+        // One that started before the build began is not what that build made.
+        _processes[202] = _processes[202] with { Started = began.UtcDateTime.AddMinutes(-0.5) };
+        Assert.Equal(WatchPhase.Building, Assert.Single(Discover()).WatchPhase);
+    }
+
+    [Fact]
     public void A_record_whose_supervisor_is_gone_or_whose_pid_was_reused_is_no_host()
     {
         Shop();

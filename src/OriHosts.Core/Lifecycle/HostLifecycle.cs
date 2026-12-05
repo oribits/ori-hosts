@@ -106,9 +106,6 @@ public sealed class HostLifecycle
 {
     public const string SupervisorCommandName = "__run";
 
-    /// <summary>What a wait says while dotnet watch has yet to react to a file saved after its last change.</summary>
-    public const string ChangePhase = "waiting for watch";
-
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(1500);
 
     // While dotnet watch is at a change (or has yet to see one) and the app answers: it is about to be done.
@@ -212,7 +209,7 @@ public sealed class HostLifecycle
         // a start typed again while the first still builds) would take them from the first. Two names can make the
         // same file name too (shop/web and shop@web), and the second would take the first's. A run of the same
         // project under another name (started by path before the catalog named it) is that host too.
-        bool Live(RunState s) => !s.Exited && _workspace.Killer.IsRunning(s.SupervisorPid);
+        bool Live(RunState s) => RunLiveness.Runs(s, _workspace.Killer.IsRunning, snapshot.Processes);
         RunState? current = _workspace.States.Get(plan.Id) is { } named && Live(named) ?
             named :
             _workspace.States.All().FirstOrDefault(s =>
@@ -418,7 +415,10 @@ public sealed class HostLifecycle
         return new Launched(plan, pid, since, preparation.ExpectsPort);
     }
 
-    /// <summary>The same as <see cref="WaitAsync(WaitTarget, WaitOptions, Action{string, bool}?, CancellationToken)"/> for a host just launched: any answer will do.</summary>
+    /// <summary>
+    /// The same as <see cref="WaitAsync(WaitTarget, WaitOptions, Action{string, bool}?, CancellationToken)"/> for a host
+    /// just launched: any answer will do.
+    /// </summary>
     public Task<StartupResult> WaitAsync(
         Launched launched,
         TimeSpan limit,
@@ -475,7 +475,8 @@ public sealed class HostLifecycle
 
             // Under watch, an app that answers while watch builds or applies a change still runs the code from before it.
             bool busy = unseen || app is { WatchPhase: WatchPhase.Building };
-            string now = unseen ? ChangePhase : app is null || busy ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
+            // "waiting for watch": dotnet watch has yet to react to a file saved after its last change.
+            string now = unseen ? "waiting for watch" : app is null || busy ? "building" : app.Ports.Count == 0 ? "starting" : "answering";
             onPhase?.Invoke(now, now != phase);
             phase = now;
 
@@ -578,11 +579,15 @@ public sealed class HostLifecycle
         return false;
     }
 
-    /// <summary>Removes the records of hosts whose supervisor is gone. Returns how many.</summary>
+    /// <summary>
+    /// Removes the records of hosts whose supervisor is gone, its pid unused or taken by a process started since (see
+    /// <see cref="RunLiveness"/>). Returns how many.
+    /// </summary>
     public int Prune()
     {
         int removed = 0;
-        foreach (RunState? state in _workspace.States.All().Where(s => s.Exited || !_workspace.Killer.IsRunning(s.SupervisorPid))) {
+        IReadOnlyDictionary<int, ProcessInfo> processes = _workspace.Processes.Snapshot();
+        foreach (RunState? state in _workspace.States.All().Where(s => !RunLiveness.Runs(s, _workspace.Killer.IsRunning, processes))) {
             _workspace.States.Delete(state.Id);
             try {
                 File.Delete(Path.Combine(_workspace.Paths.StateDir, state.Id + ".plan"));

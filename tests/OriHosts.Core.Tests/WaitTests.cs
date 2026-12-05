@@ -1,3 +1,4 @@
+using OriHosts.Catalog;
 using OriHosts.Config;
 using OriHosts.Discovery;
 using OriHosts.Launch;
@@ -150,7 +151,7 @@ public sealed class WaitTests : IDisposable
     /// shop under dotnet watch, started by this tool: its supervisor (90), the dotnet watch under it (91) and the app
     /// (41), which answers on 7811. Every file of the project was last written at <see cref="Saved"/>.
     /// </summary>
-    private void WatchShop(string phase, DateTimeOffset? rebuildAt, bool lastBuildFailed = false, bool watch = true)
+    private void WatchShop(string? phase, DateTimeOffset? rebuildAt, bool lastBuildFailed = false, bool watch = true)
     {
         _processes.Add(90, @"C:\Tools\orihosts\orihosts.exe");
         _processes.Add(91, @"C:\dotnet\dotnet.exe", $"dotnet watch --non-interactive run --project {_project}", parent: 90);
@@ -169,7 +170,7 @@ public sealed class WaitTests : IDisposable
     }
 
     /// <summary>What shop's supervisor would write: the phase, and when the last rebuild began.</summary>
-    private void Record(string phase, DateTimeOffset? rebuildAt, bool lastBuildFailed = false, bool watch = true) =>
+    private void Record(string? phase, DateTimeOffset? rebuildAt, bool lastBuildFailed = false, bool watch = true) =>
         new RunStateStore(_paths.StateDir).Save(new RunState {
             Id = "shop",
             Name = "shop",
@@ -223,14 +224,14 @@ public sealed class WaitTests : IDisposable
     {
         DateTimeOffset rebuilt = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
         WatchShop(WatchPhase.Running, rebuilt);
-        string notes = Save(Path.Combine("docs", "notes.txt"), rebuilt.AddMinutes(5));
+        string page = Save(Path.Combine("Pages", "About.cshtml"), rebuilt.AddMinutes(5));
         var time = new FakeTime();
 
         StartupResult result =
             await WaitAsync(new FakeHealthProbe(), Shop(supervisor: 90), new WaitOptions(TimeSpan.FromMinutes(2), Healthy: true), time);
 
         Assert.Equal(StartupOutcome.Up, result.Outcome);
-        Assert.Equal(notes, result.NotTakenIn);
+        Assert.Equal(page, result.NotTakenIn);
         Assert.InRange(result.Elapsed, SourceChanges.NoticeTime, SourceChanges.NoticeTime + TimeSpan.FromSeconds(1));
     }
 
@@ -256,6 +257,118 @@ public sealed class WaitTests : IDisposable
         Assert.Equal(StartupOutcome.Up, result.Outcome);
         Assert.Null(result.NotTakenIn);
         Assert.Equal(0, time.Pauses);
+    }
+
+    [Fact]
+    public async Task Files_the_app_writes_itself_do_not_count_only_source_files_do()
+    {
+        // Watch on SDK 11 reacts to these too ("File updated: .\App_Data\logs\app.log"), older SDKs do not: neither
+        // changes what the app runs, and an app may write them on every request.
+        DateTimeOffset rebuilt = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+        WatchShop(WatchPhase.Running, rebuilt);
+        foreach (string written in new[] {
+            Path.Combine("App_Data", "logs", "app.log"),
+            Path.Combine("App_Data", "shop.db"),
+            Path.Combine("App_Data", "cache", "prices.html"),
+            Path.Combine("logs", "app.log"),
+            "shop.db",
+            "shop.db-wal",
+            "shop.sqlite",
+            Path.Combine("wwwroot", "uploads", "photo.png"),
+            Path.Combine("Data", "seed.json"),
+            Path.Combine("docs", "notes.txt"),
+            "Shop.Web.csproj.user",
+        }) {
+            Save(written, rebuilt.AddMinutes(5));
+        }
+
+        var time = new FakeTime();
+
+        StartupResult result = await WaitAsync(new FakeHealthProbe(), Shop(supervisor: 90), new WaitOptions(TimeSpan.FromMinutes(2)), time);
+
+        Assert.Equal(StartupOutcome.Up, result.Outcome);
+        Assert.Null(result.NotTakenIn);
+        Assert.Equal(0, time.Pauses);
+    }
+
+    [Fact]
+    public async Task A_file_whose_time_is_ahead_of_the_clock_does_not_hold_every_wait()
+    {
+        DateTimeOffset rebuilt = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+        WatchShop(WatchPhase.Running, rebuilt);
+        Save("Program.cs", DateTimeOffset.UtcNow.AddDays(1));
+        var time = new FakeTime();
+
+        StartupResult result = await WaitAsync(new FakeHealthProbe(), Shop(supervisor: 90), new WaitOptions(TimeSpan.FromMinutes(2)), time);
+
+        Assert.Equal(StartupOutcome.Up, result.Outcome);
+        Assert.Null(result.NotTakenIn);
+        Assert.Equal(0, time.Pauses);
+    }
+
+    [Fact]
+    public void A_file_up_to_two_seconds_ahead_still_counts_and_one_further_ahead_does_not()
+    {
+        DateTimeOffset now = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+        SaveAll(now.AddMinutes(-10));
+        string folder = _temp.PathTo("code", "shop");
+
+        string program = Save("Program.cs", now.AddSeconds(1));
+        Assert.Equal(program, SourceChanges.NewerThan([folder], now.AddMinutes(-1), now: now));
+
+        Save("Program.cs", now.AddSeconds(5));
+        Assert.Null(SourceChanges.NewerThan([folder], now.AddMinutes(-1), now: now));
+    }
+
+    [Fact]
+    public async Task A_record_from_a_supervisor_that_keeps_no_phase_is_waited_for_as_before_with_no_look_at_the_files()
+    {
+        // orihosts 0.1.0 under watch: no phase and no rebuild time in the record, and Program.cs newer than its start.
+        WatchShop(phase: null, rebuildAt: null);
+        Save("Program.cs", Saved.AddHours(2));
+        var time = new FakeTime();
+
+        StartupResult result = await WaitAsync(new FakeHealthProbe(), Shop(supervisor: 90), new WaitOptions(TimeSpan.FromMinutes(2)), time);
+
+        Assert.Equal(StartupOutcome.Up, result.Outcome);
+        Assert.Null(result.NotTakenIn);
+        Assert.Equal(0, time.Pauses);
+    }
+
+    [Fact]
+    public void A_record_whose_supervisor_pid_was_taken_since_refuses_no_start_and_is_pruned()
+    {
+        // A record of shop whose supervisor (90) died; pid 90 now belongs to a process that started an hour after it.
+        var recorded = new DateTimeOffset(2026, 1, 5, 9, 0, 0, TimeSpan.Zero);
+        _processes.Add(90, @"C:\Tools\other\other.exe", started: recorded.UtcDateTime.AddHours(1).ToLocalTime());
+        _killer.Running.Add(90);
+        var states = new RunStateStore(_paths.StateDir);
+        RunState stale = new() {
+            Id = "shop",
+            Name = "shop",
+            Project = _project,
+            WorkingDirectory = Path.GetDirectoryName(_project)!,
+            Log = "shop.log",
+            ErrorLog = "shop.err.log",
+            Started = recorded,
+            SupervisorPid = 90,
+            ChildPid = 91,
+        };
+        states.Save(stale);
+        states.Save(stale with { Id = "shop-web", Name = "Shop.Web" });   // the same project, by another name
+        using var workspace = new HostWorkspace(_paths, _processes, _ports, new FakeCommandRunner(), _killer);
+        var lifecycle = new HostLifecycle(workspace, new FakeDetachedSpawner(), new SelfCommand("orihosts", []));
+        CatalogEntry entry = ProjectReader.Read(_project) with { Name = "shop" };
+
+        Assert.NotNull(lifecycle.Prepare(entry, new StartOptions()).Plan);
+        Assert.Equal(2, lifecycle.Prune());
+        Assert.Empty(states.All());
+
+        // The same record while its own supervisor runs, which started just before it wrote the record: refused.
+        _processes.Add(90, @"C:\Tools\orihosts\orihosts.exe", started: recorded.UtcDateTime.AddSeconds(-0.3).ToLocalTime());
+        states.Save(stale with { Id = "shop-web", Name = "Shop.Web" });
+        Assert.Throws<HostRefusedException>(() => lifecycle.Prepare(entry, new StartOptions()));
+        Assert.Equal(0, lifecycle.Prune());
     }
 
     [Fact]

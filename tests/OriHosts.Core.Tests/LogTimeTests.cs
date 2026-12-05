@@ -80,15 +80,15 @@ public class LogSinceTests
         Write(temp, "shop.previous.log", At(1, "old one"), At(5, "old two"), "  at Shop.Web.Program.Main()");
         string log = Write(temp, "shop.log", At(10, "orihosts: start shop"), At(11, "new one"));
 
-        IReadOnlyList<LogLine> lines = LogTailer.Since(log, Noon.AddSeconds(4), 100, out bool truncated);
+        IReadOnlyList<LogLine> lines = LogTailer.Since(log, Noon.AddSeconds(4), 100, out bool truncated, out _);
 
         Assert.Equal(["old two", "  at Shop.Web.Program.Main()", "orihosts: start shop", "new one"], lines.Select(l => l.Text));
         Assert.Equal(Noon.AddSeconds(5), lines[1].Time);   // the stack trace line took the time of the line before it
         Assert.False(truncated);
 
         // A log that begins before the time asked for is enough by itself.
-        Assert.Equal(["new one"], LogTailer.Since(log, Noon.AddSeconds(11), 100, out _).Select(l => l.Text));
-        Assert.Empty(LogTailer.Since(log, Noon.AddSeconds(12), 100, out _));
+        Assert.Equal(["new one"], LogTailer.Since(log, Noon.AddSeconds(11), 100, out _, out _).Select(l => l.Text));
+        Assert.Empty(LogTailer.Since(log, Noon.AddSeconds(12), 100, out _, out _));
     }
 
     [Fact]
@@ -126,11 +126,11 @@ public class LogSinceTests
         using var temp = new TempFolder();
         string log = Write(temp, "shop.log", [.. Enumerable.Range(1, 10).Select(i => At(i, $"line {i}"))]);
 
-        IReadOnlyList<LogLine> lines = LogTailer.Since(log, Noon, 3, out bool truncated);
+        IReadOnlyList<LogLine> lines = LogTailer.Since(log, Noon, 3, out bool truncated, out _);
         Assert.Equal(["line 8", "line 9", "line 10"], lines.Select(l => l.Text));
         Assert.True(truncated);
 
-        Assert.Equal(2, LogTailer.Since(log, Noon.AddSeconds(9), 3, out bool whole).Count);
+        Assert.Equal(2, LogTailer.Since(log, Noon.AddSeconds(9), 3, out bool whole, out _).Count);
         Assert.False(whole);
     }
 
@@ -160,7 +160,7 @@ public class LogSinceTests
     [Fact]
     public void Since_reads_a_time_of_today_as_local()
     {
-        DateTimeOffset now = DateTimeOffset.Now;
+        DateTimeOffset now = new(DateTime.Today.AddHours(12));
         Assert.True(LogSince.TryParse("07:05", now, out LogSince since));
         Assert.Equal(now.LocalDateTime.Date.AddHours(7).AddMinutes(5), since.Time!.Value.LocalDateTime);
         Assert.True(LogSince.TryParse("07:05:30", now, out _));
@@ -168,6 +168,18 @@ public class LogSinceTests
         Assert.False(LogSince.TryParse("soon", now, out _));
         Assert.False(LogSince.TryParse("25:00", now, out _));
         Assert.False(LogSince.TryParse("", now, out _));
+    }
+
+    [Fact]
+    public void A_time_of_day_still_to_come_today_is_yesterday_s()
+    {
+        // 23:50 typed at ten past midnight: ten minutes before midnight.
+        DateTimeOffset now = new(DateTime.Today.AddMinutes(10));
+        Assert.True(LogSince.TryParse("23:50", now, out LogSince since));
+        Assert.Equal(DateTime.Today.AddDays(-1).AddHours(23).AddMinutes(50), since.Time!.Value.LocalDateTime);
+
+        Assert.True(LogSince.TryParse("00:05", now, out LogSince earlier));
+        Assert.Equal(DateTime.Today.AddMinutes(5), earlier.Time!.Value.LocalDateTime);
     }
 }
 
@@ -213,7 +225,12 @@ public class WatchOutputTests
     [InlineData("dotnet watch ⌚ [Shop.Web (net11.0)] Restarted", WatchEvent.Started)]
     [InlineData("dotnet watch : Started", WatchEvent.Started)]
     [InlineData("dotnet watch ⌚ No managed code changes to apply.", WatchEvent.Started)]
-    [InlineData("dotnet watch ⌚ Waiting for changes", null)]
+    [InlineData("dotnet watch ⌚ Waiting for changes", WatchEvent.Started)]
+    [InlineData(@"dotnet watch ⌚ Files updated: .\App_Data\logs\app.log, .\App_Data\shop.db", WatchEvent.RebuildStarted)]
+    [InlineData(@"dotnet watch ⌚ Files added: .\Cart.cs, .\Wishlist.cs", WatchEvent.RebuildStarted)]
+    [InlineData(@"dotnet watch ⌚ File deleted: .\Extra.cs", WatchEvent.RebuildStarted)]
+    [InlineData("dotnet watch 🔥 Static asset changes applied in 239ms.", WatchEvent.Started)]
+    [InlineData("dotnet watch 🔥 Projects restarted (1)", WatchEvent.Started)]
     [InlineData("dotnet watch ⌚ [Shop.Web (net11.0)] Exited", null)]
     [InlineData("dotnet watch 🔥 Restart is needed to apply the changes.", null)]
     [InlineData("dotnet watch ❌ D:\\x\\shop\\Program.cs(1,44): error CS1002: ; expected", null)]
@@ -259,7 +276,7 @@ public class WatchOutputTests
             (@"D:\x\shop\Program.cs(1,38): error CS1003: Syntax error, ',' expected [D:\x\shop\Shop.Web.csproj]", "building", false),
             ("dotnet watch ⌚ Fix the error to continue or press Ctrl+C to exit.", "build-failed", false),
             ("  Determining projects to restore...", "building", false),            // the fix: a build with no line of its own
-            ("dotnet watch ⌚ Waiting for changes", "building", false),
+            ("dotnet watch ⌚ Waiting for changes", "running", false),               // the app was launched
             ("dotnet watch ⌚ File updated: .\\Program.cs", "building", false),
             ("dotnet watch 🔥 C# and Razor changes applied in 377ms.", "running", false),
             ("dotnet watch ⌚ File updated: .\\Program.cs", "building", false),
@@ -282,7 +299,175 @@ public class WatchOutputTests
         }
 
         // The record is written again only when something changed, not for every line.
-        Assert.Equal([3, 4, 7, 8, 9, 11, 12, 14], changes);
+        Assert.Equal([3, 4, 5, 6, 7, 8, 9, 11, 12, 14], changes);
+    }
+
+    /// <summary>The lines SDK 11.0.100 wrote for each kind of change in a made-up app, and the phase after each.</summary>
+    public static TheoryData<string, string[]> Changes => new() {
+        {
+            "a .css under wwwroot",
+            [
+                @"dotnet watch ⌚ File updated: .\wwwroot\site.css",
+                "dotnet watch ⌚ No managed code changes to apply.",
+                "dotnet watch 🔥 Static asset changes applied in 239ms.",
+            ]
+        },
+        { "appsettings.json", [@"dotnet watch ⌚ File updated: .\appsettings.json", "dotnet watch ⌚ No managed code changes to apply."] },
+        { "a .cshtml", [@"dotnet watch ⌚ File updated: .\Pages\Hello.cshtml", "dotnet watch 🔥 C# and Razor changes applied in 1744ms."] },
+        { "a .txt", [@"dotnet watch ⌚ File updated: .\notes.txt", "dotnet watch ⌚ No managed code changes to apply."] },
+        {
+            "an added file",
+            [
+                @"dotnet watch ⌚ File added: .\Extra.cs",
+                "dotnet watch ⌚ Loading projects ...",
+                "dotnet watch ⌚ Loaded 2 project(s) in 1.4s.",
+                "dotnet watch 🔥 C# and Razor changes applied in 370ms.",
+            ]
+        },
+        {
+            "a deleted file, or a rude edit",
+            [
+                @"dotnet watch ⌚ File deleted: .\Extra.cs",
+                "dotnet watch 🔥 Restart is needed to apply the changes.",
+                "dotnet watch ⌚ [Shop.Web (net11.0)] Exited",
+                "  Determining projects to restore...",
+                @"  Shop.Web -> D:\x\shop\bin\Debug\net11.0\Shop.Web.dll",
+                "dotnet watch ⌚ Loading projects ...",
+                @"Using launch settings from D:\x\shop\Properties\launchSettings.json...",
+                "dotnet watch ⌚ Waiting for changes",
+            ]
+        },
+        {
+            "a referenced project",
+            [@"dotnet watch ⌚ File updated: D:\x\Shop.Core\Greeting.cs", "dotnet watch 🔥 C# and Razor changes applied in 340ms."]
+        },
+        {
+            "a save that changes no code",
+            [@"dotnet watch ⌚ File updated: .\Program.cs", "dotnet watch ⌚ No managed code changes to apply."]
+        },
+        {
+            "two files at once, after the app wrote a log",
+            [
+                @"dotnet watch ⌚ Files updated: .\App_Data\logs\app.log, .\App_Data\shop.db",
+                "dotnet watch ⌚ No managed code changes to apply.",
+            ]
+        },
+    };
+
+    [Theory]
+    [MemberData(nameof(Changes))]
+    public void Every_kind_of_change_ends_at_running(string kind, string[] lines)
+    {
+        var tracker = new WatchPhaseTracker();
+        tracker.Read("dotnet watch ⌚ Waiting for changes");
+
+        tracker.Read(lines[0]);
+        Assert.Equal(WatchPhase.Building, tracker.Phase);
+        foreach (string line in lines.Skip(1)) {
+            tracker.Read(line);
+        }
+
+        Assert.True(tracker.Phase == WatchPhase.Running, kind);
+        Assert.False(tracker.Assumed);
+    }
+
+    [Fact]
+    public void A_change_whose_end_is_worded_otherwise_is_taken_as_done_once_watch_falls_quiet()
+    {
+        DateTimeOffset at = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+        var tracker = new WatchPhaseTracker();
+        tracker.Read("dotnet watch ⌚ Waiting for changes", at);
+
+        // An SDK that says "Changes were applied" (made up): nothing this knows ends the change.
+        tracker.Read(@"dotnet watch ⌚ File updated: .\Program.cs", at);
+        tracker.Read("dotnet watch 🔥 Changes were applied.", at.AddSeconds(1));
+        tracker.Read("info: the app goes on writing", at.AddSeconds(15));
+        Assert.False(tracker.Settle(at.AddSeconds(1) + WatchPhaseTracker.QuietTime - TimeSpan.FromSeconds(1)));
+        Assert.Equal(WatchPhase.Building, tracker.Phase);
+
+        Assert.True(tracker.Settle(at.AddSeconds(1) + WatchPhaseTracker.QuietTime));
+        Assert.Equal((WatchPhase.Running, true), (tracker.Phase, tracker.Assumed));
+
+        // The next line that says what phase it is clears the guess.
+        Assert.True(tracker.Read(@"dotnet watch ⌚ File updated: .\Program.cs", at.AddMinutes(1)));
+        Assert.Equal((WatchPhase.Building, false), (tracker.Phase, tracker.Assumed));
+    }
+
+    [Fact]
+    public void A_restart_a_first_build_and_a_build_after_a_wait_are_never_cut_short()
+    {
+        DateTimeOffset at = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+        DateTimeOffset late = at.AddHours(1);
+
+        var first = new WatchPhaseTracker();
+        first.Read("  Determining projects to restore...", at);
+        Assert.False(first.Settle(late));
+
+        var restart = new WatchPhaseTracker();
+        restart.Read("dotnet watch ⌚ Waiting for changes", at);
+        restart.Read(@"dotnet watch ⌚ File updated: .\Program.cs", at);
+        restart.Read("dotnet watch 🔥 Restart is needed to apply the changes.", at);
+        restart.Read("dotnet watch ⌚ [Shop.Web (net11.0)] Exited", at);
+        Assert.False(restart.Settle(late));
+        Assert.Equal(WatchPhase.Building, restart.Phase);
+
+        var waited = new WatchPhaseTracker();
+        waited.Read("dotnet watch ⏳ Waiting for a file to change before restarting ...", at);
+        waited.Read("  Determining projects to restore...", at);
+        Assert.Equal(WatchPhase.Building, waited.Phase);
+        Assert.False(waited.Settle(late));
+    }
+
+    [Fact]
+    public void Output_of_an_app_that_ended_is_no_rebuild()
+    {
+        // As SDK 11.0.100 wrote it: the app started a child process and exited; the child goes on writing after watch
+        // said it waits for a change.
+        var detector = new RebuildDetector();
+        var tracker = new WatchPhaseTracker();
+        string[] lines = [
+            "dotnet watch ⌚ Waiting for changes",
+            "Reply from 127.0.0.1: bytes=32 time<1ms TTL=128",
+            "dotnet watch ❌ [Shop.Web (net11.0)] Exited with error code 1",
+            "dotnet watch ⏳ Waiting for a file to change before restarting ...",
+            "Reply from 127.0.0.1: bytes=32 time<1ms TTL=128",
+            "Unhandled exception. System.InvalidOperationException: Shop.Web cannot start.",
+            @"   at Program.<Main>$(String[] args) in D:\x\shop\Program.cs:line 5",
+            "    Packets: Sent = 4, Received = 4, Lost = 0 (0% loss),",
+        ];
+
+        foreach (string line in lines) {
+            Assert.False(detector.BeginsRebuild(line), line);
+            tracker.Read(line);
+        }
+
+        Assert.Equal(WatchPhase.Waiting, tracker.Phase);
+
+        // A file changes: the build begins with MSBuild's first line.
+        Assert.True(detector.BeginsRebuild("  Determining projects to restore..."));
+    }
+
+    [Theory]
+    [InlineData("  Determining projects to restore...", true)]
+    [InlineData("  All projects are up-to-date for restore.", true)]
+    [InlineData(@"  Shop.Core -> D:\x\Shop.Core\bin\Debug\net11.0\Shop.Core.dll", true)]
+    [InlineData(@"D:\x\shop\Program.cs(17,10): error CS1002: ; expected [D:\x\shop\Shop.Web.csproj]", true)]
+    [InlineData("Build FAILED.", true)]
+    [InlineData("Reply from 127.0.0.1: bytes=32 time<1ms TTL=128", false)]
+    [InlineData("  the cart -> the order is done", false)]
+    [InlineData("", false)]
+    [InlineData("dotnet watch ⌚ Loading projects ...", false)]
+    public void A_build_is_told_by_msbuild_s_own_lines(string line, bool expected) =>
+        Assert.Equal(expected, WatchOutput.BeginsBuild(line));
+
+    [Fact]
+    public void A_line_of_many_brackets_is_read_at_once()
+    {
+        string line = "dotnet watch ⌚ " + string.Concat(Enumerable.Repeat("[Shop.Web]", 100_000)) + " Exited";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        Assert.Equal("Exited", WatchOutput.Message(line));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"it took {clock.Elapsed}");
     }
 
     [Fact]

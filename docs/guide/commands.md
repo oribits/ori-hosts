@@ -554,13 +554,32 @@ not running.
 
 Under `dotnet watch`, `wait` is meant to run right after you save a file. The host is not ready while watch builds
 or hot-reloads a change, even though its app still answers with the code from before it; and a host that runs, or
-whose build failed, counts only once watch has taken in every file saved since its last rebuild began. A file
-counts when it is in the project's folder or in that of a project it references, outside `bin`, `obj`,
-`node_modules` and folders whose name begins with a dot. Watch reacts to a save within a fraction of a second, so
-when it has not reacted after 3 seconds (a file it does not watch, or a save it missed, such as one made while it
-restarted the app), the wait ends as things are. The result then names the file in `unseenChange` and its
-`message` and `hint` say so: the host may run the code from before that file. Save it again, or restart the host.
-`orihosts logs <name> --since rebuild` shows what the last rebuild printed.
+whose build failed, counts only once watch has taken in every source file saved since its last rebuild began.
+
+The rule for a source file: it is in the project's folder or in that of a project it references, and its
+extension is one the app's code is built or hot-reloaded from: `.cs`, `.vb`, `.fs`, `.fsi`, `.razor`, `.cshtml`,
+`.vbhtml`, `.css`, `.scss`, `.sass`, `.less`, `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`, `.html`, `.htm`,
+`.resx`, `.xaml`, and the project and MSBuild files (`.csproj`, `.vbproj`, `.fsproj`, `.props`, `.targets`). Files
+in `bin`, `obj`, `App_Data`, `node_modules`, `bower_components`, `jspm_packages` and folders whose name begins with
+a dot never count, nor do files whose name begins with a dot, nor a file whose time is more than 2 seconds ahead of
+the clock. So the files an app writes as it runs (its logs, a SQLite or LocalDB database, uploads, caches) never
+hold a wait, and neither does a save of `appsettings.json`, a `.json` data file, a `.txt` or a `.md`, which the
+app reads by itself without a rebuild. A look through the folders stops at the first newer file, and after 50,000
+files and folders.
+
+Watch reacts to a save within a fraction of a second, so when it has not reacted after 3 seconds (a file it does
+not watch, or a save it missed, such as one made while it restarted the app), the wait ends as things are. The
+result then names the file in `unseenChange` and its `message` and `hint` say so: the host may run the code from
+before that file. Save it again, or restart the host. `orihosts logs <name> --since rebuild` shows what the last
+rebuild printed.
+
+A host started by orihosts 0.1.0, whose record keeps no watch phase, is waited for as before: its files are not
+looked at.
+
+Watch says how a change ended in English messages this tool knows (checked against SDK 11.0.100). Should a change
+end with a message it does not know (an older SDK pinned by a repository's `global.json`, or watch in another
+language), the host would look as if it were still building: so a change applied to the running app is taken as
+done once watch has said nothing of it for 20 seconds, and the host's record says so in `phaseAssumed`.
 
 ```json
 {
@@ -568,9 +587,9 @@ restarted the app), the wait ends as things are. The result then names the file 
   "action": "wait",
   "outcome": "ready",
   "url": "http://localhost:7401",
-  "message": "shop/api is up at http://localhost:7401 (200) after 3s. dotnet watch has not reacted to D:\\x\\shop\\src\\Shop.Api\\notes.txt, saved after its last build, so this may be the code from before it.",
+  "message": "shop/api is up at http://localhost:7401 (200) after 3s. dotnet watch has not reacted to D:\\x\\shop\\src\\Shop.Api\\Pages\\About.cshtml, saved after its last build, so this may be the code from before it.",
   "hint": "If that file matters to the app, save it again so that dotnet watch takes it in, or 'orihosts restart shop/api'; 'orihosts logs shop/api --since rebuild' shows what watch did.",
-  "unseenChange": "D:\\x\\shop\\src\\Shop.Api\\notes.txt"
+  "unseenChange": "D:\\x\\shop\\src\\Shop.Api\\Pages\\About.cshtml"
 }
 ```
 

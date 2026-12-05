@@ -55,11 +55,8 @@ public static class LogTailer
     /// The lines written at or after <paramref name="since"/>, read from the start of the log, and from the log it
     /// replaced first when the log itself begins later. A line with no stamp takes the time of the one before it. When
     /// more than <paramref name="max"/> lines qualify, the newest are kept and <paramref name="truncated"/> says so.
+    /// <paramref name="end"/> is where the log ended when it was read.
     /// </summary>
-    public static IReadOnlyList<LogLine> Since(string path, DateTimeOffset since, int max, out bool truncated) =>
-        Since(path, since, max, out truncated, out _);
-
-    /// <inheritdoc cref="Since(string, DateTimeOffset, int, out bool)"/>
     public static IReadOnlyList<LogLine> Since(string path, DateTimeOffset since, int max, out bool truncated, out long end)
     {
         List<string> current = ReadAll(path, out end);

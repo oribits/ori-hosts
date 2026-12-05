@@ -1,3 +1,4 @@
+using OriHosts.Discovery;
 using OriHosts.Io;
 using OriHosts.Naming;
 using OriHosts.Net;
@@ -218,6 +219,51 @@ public class BuildDiagnosticsTests
     [InlineData("The log said: error CS1002: but it is a sentence")]
     [InlineData("")]
     public void Lines_that_are_no_diagnostic_are_ignored(string line) => Assert.Empty(BuildDiagnostics.Parse([line]));
+
+    [Fact]
+    public void A_message_in_brackets_that_names_no_project_keeps_them()
+    {
+        BuildDiagnostic error =
+            Assert.Single(BuildDiagnostics.Parse([@"D:\x\Cart.cs(1,2): error CS0246: The type [Basket] was not found"]));
+
+        Assert.Equal(("The type [Basket] was not found", null), (error.Message, error.Project));
+    }
+
+    [Fact]
+    public void Long_lines_of_white_space_and_hostile_lines_are_read_in_a_moment()
+    {
+        // Each of these took from seconds to hours with the pattern before: 2,000 spaces alone took 12 seconds.
+        string[] lines = [
+            new string(' ', 50_000),
+            new string('\t', 50_000),
+            string.Concat(Enumerable.Repeat(" \t", 25_000)),
+            new string(' ', 50_000) + "x:",
+            new string(' ', 50_000) + "a: error X1: " + new string(' ', 50_000) + "y",
+            string.Concat(Enumerable.Repeat(": ", 500_000)),
+            new string('x', 1_000_000),
+            "a(1,2): error CS1: " + string.Concat(Enumerable.Repeat(" [x", 50_000)) + "]",
+        ];
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        foreach (string line in lines) {
+            BuildDiagnostics.Parse([line]);
+        }
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"it took {clock.Elapsed}");
+    }
+}
+
+public class WorktreeLocationTests
+{
+    [Theory]
+    [InlineData(@"C:\Code\shop\.claude\worktrees\fix-cart\src\Shop.Web")]
+    [InlineData(@"C:\Code\shop\.Claude\Worktrees\fix-cart\src\Shop.Web")]
+    [InlineData(@"C:\Code\shop\.CLAUDE\WORKTREES\fix-cart\src\Shop.Web")]
+    public void A_worktree_path_is_read_whatever_its_case(string path)
+    {
+        Assert.True(WorktreeLocation.TryParse(path, out string repo, out string tree, out string rest));
+        Assert.Equal((@"C:\Code\shop", "fix-cart", @"src\Shop.Web"), (repo, tree, rest));
+    }
 }
 
 /// <summary>A test that needs the local deny-list. Without the file it is reported as skipped, not as passed.</summary>

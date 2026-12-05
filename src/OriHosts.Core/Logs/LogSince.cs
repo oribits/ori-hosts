@@ -6,9 +6,9 @@ namespace OriHosts.Logs;
 public readonly record struct LogSince(DateTimeOffset? Time, LogMarker Marker)
 {
     /// <summary>
-    /// Reads what a person typed: a length of time back from <paramref name="now"/> (90s, 5m, 2h), a time of today
-    /// (HH:mm or HH:mm:ss, local), a date and time (2026-12-05T14:30, local unless it says otherwise), or the words
-    /// start and rebuild.
+    /// Reads what a person typed: a length of time back from <paramref name="now"/> (90s, 5m, 2h), a time of day
+    /// (HH:mm or HH:mm:ss, local: today's, or yesterday's when today's is still to come), a date and time
+    /// (2026-12-05T14:30, local unless it says otherwise), or the words start and rebuild.
     /// </summary>
     public static bool TryParse(string? text, DateTimeOffset now, out LogSince since)
     {
@@ -35,8 +35,13 @@ public readonly record struct LogSince(DateTimeOffset? Time, LogMarker Marker)
 
         string[] times = ["HH:mm", "HH:mm:ss", "H:mm", "H:mm:ss"];
         if (TimeOnly.TryParseExact(text, times, CultureInfo.InvariantCulture, DateTimeStyles.None, out TimeOnly time)) {
-            DateTime today = now.ToLocalTime().Date + time.ToTimeSpan();
-            since = new LogSince(new DateTimeOffset(today, TimeZoneInfo.Local.GetUtcOffset(today)), LogMarker.None);
+            DateTime local = now.ToLocalTime().DateTime;
+            DateTime day = local.Date + time.ToTimeSpan();
+            if (day > local) {
+                day = day.AddDays(-1);   // 23:50 typed at 00:10 is ten minutes before midnight, not a time to come
+            }
+
+            since = new LogSince(new DateTimeOffset(day, TimeZoneInfo.Local.GetUtcOffset(day)), LogMarker.None);
             return true;
         }
 

@@ -5,11 +5,12 @@ namespace OriHosts.Discovery;
 
 /// <summary>
 /// Where a coding agent keeps its copies of a repository: &lt;repo&gt;\.claude\worktrees\&lt;tree&gt;\. A path in such a copy
-/// has the same path in the main checkout, and the other way round.
+/// has the same path in the main checkout, and the other way round. Paths are read without regard to case, as Windows
+/// reads them.
 /// </summary>
 public static partial class WorktreeLocation
 {
-    [GeneratedRegex(@"^(?<repo>.+?)[\\/]\.claude[\\/]worktrees[\\/](?<tree>[^\\/]+)(?:[\\/](?<rest>.*))?$")]
+    [GeneratedRegex(@"^(?<repo>.+?)[\\/]\.claude[\\/]worktrees[\\/](?<tree>[^\\/]+)(?:[\\/](?<rest>.*))?$", RegexOptions.IgnoreCase)]
     private static partial Regex Pattern();
 
     /// <summary>

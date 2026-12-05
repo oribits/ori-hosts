@@ -104,7 +104,10 @@ public static class AgentSection
     private static IEnumerable<int> Indexes(List<string> lines, Func<string, bool> match) =>
         Enumerable.Range(0, lines.Count).Where(i => match(lines[i]));
 
-    /// <summary>The lines with the section in place of those from <paramref name="first"/> to <paramref name="last"/>, both included.</summary>
+    /// <summary>
+    /// The lines with the section in place of those from <paramref name="first"/> to <paramref name="last"/>, both
+    /// included.
+    /// </summary>
     private static string Replace(List<string> lines, int first, int last, string section) =>
         string.Join('\n', [.. lines[..first], section, .. lines[(last + 1)..]]);
 

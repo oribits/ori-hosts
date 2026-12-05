@@ -36,6 +36,8 @@ public sealed class Supervisor
     private DateTimeOffset? _phaseAt;
     private bool _lastBuildFailed;
     private DateTimeOffset? _rebuildAt;
+    private bool _phaseAssumed;
+    private bool _behind;   // the last write of the record failed
 
     public Supervisor(LaunchPlan plan)
     {
@@ -55,6 +57,10 @@ public sealed class Supervisor
         Console.CancelKeyPress += (_, e) => e.Cancel = true;
 
         using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes, _plan.Watch ? OnWatch : null);
+
+        // Under watch, every second: a change whose end watch did not say in words this tool knows is taken as done once
+        // it falls quiet (WatchPhaseTracker.QuietTime), and a record that could not be written is tried again.
+        using Timer? settle = _plan.Watch ? new Timer(_ => Tick(log), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)) : null;
         var start = new ProcessStartInfo(_plan.File) {
             WorkingDirectory = _plan.WorkingDirectory,
             UseShellExecute = false,
@@ -109,7 +115,8 @@ public sealed class Supervisor
         // Build servers started under the host may hold its output open for ever: wait a moment, not for the end.
         await Task.Delay(300).ConfigureAwait(false);
         int exitCode = child.HasExited ? child.ExitCode : -1;
-        Save(child.Id, exited: true, exitCode);
+        // The last record says how the host ended: worth a few more tries than a change of phase.
+        Save(child.Id, exited: true, exitCode, tries: 8);
         await listening.CancelAsync().ConfigureAwait(false);
         await listener.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         return exitCode;
@@ -171,7 +178,7 @@ public sealed class Supervisor
         }
     }
 
-    private void Save(int childPid, bool exited, int? exitCode, string? pipe = null)
+    private void Save(int childPid, bool exited, int? exitCode, string? pipe = null, int tries = 1)
     {
         lock (_record) {
             _childPid = childPid;
@@ -179,35 +186,71 @@ public sealed class Supervisor
             _exitCode = exitCode;
             _pipe = pipe;
             _recorded = true;
-            Write();
+            Write(tries);
         }
     }
 
     /// <summary>
-    /// Under dotnet watch: the output says the phase changed, or a rebuild began (at <paramref name="rebuildAt"/>, the
-    /// time of its mark). The record is written again only then, not for every line, and not before the run's first
-    /// record or after its last.
+    /// Under dotnet watch: the output says the phase changed, or a rebuild began (at its <see cref="WatchChange.RebuildAt"/>,
+    /// the time of its mark). The record is written again only then, not for every line, and not before the run's first
+    /// record or after its last. Runs on the output's threads: it never throws.
     /// </summary>
-    private void OnWatch(string phase, bool lastBuildFailed, DateTimeOffset? rebuildAt)
+    private void OnWatch(WatchChange change)
     {
         lock (_record) {
             // A rebuild is a new building phase, even when the one before was building too: after the first start,
             // which watch does not report, the record still says building.
-            if (phase != _phase || lastBuildFailed != _lastBuildFailed || rebuildAt is not null) {
-                _phase = phase;
+            if (change.Phase != _phase || change.LastBuildFailed != _lastBuildFailed || change.RebuildAt is not null) {
+                _phase = change.Phase;
                 _phaseAt = DateTimeOffset.Now;
-                _lastBuildFailed = lastBuildFailed;
+                _lastBuildFailed = change.LastBuildFailed;
             }
 
-            _rebuildAt = rebuildAt ?? _rebuildAt;
+            _phaseAssumed = change.Assumed;
+            _rebuildAt = change.RebuildAt ?? _rebuildAt;
             if (_recorded && !_exited) {
                 Write();
             }
         }
     }
 
-    private void Write() =>
-        _states.Save(new RunState {
+    private void Tick(LogSink log)
+    {
+        log.Settle();
+        lock (_record) {
+            if (_behind && _recorded && !_exited) {
+                Write();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes the record as this supervisor knows it now. A record that cannot be written (a reader, an indexer or a
+    /// virus scanner holds the file past the store's tries) costs this one update, never the host: the next change of
+    /// phase, the next second under watch, and the end of the run write the whole record again. Called under
+    /// <see cref="_record"/>.
+    /// </summary>
+    private bool Write(int tries = 1)
+    {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                _states.Save(Current());
+                _behind = false;
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                if (attempt >= tries) {
+                    _behind = true;
+                    return false;
+                }
+
+                Thread.Sleep(250);
+            }
+        }
+    }
+
+    private RunState Current() =>
+        new() {
             Id = _plan.Id,
             Name = _plan.Name,
             Project = _plan.Project,
@@ -226,7 +269,8 @@ public sealed class Supervisor
             PhaseAt = _phaseAt,
             LastBuildFailed = _lastBuildFailed,
             RebuildAt = _rebuildAt,
-        });
+            PhaseAssumed = _phaseAssumed,
+        };
 
     /// <summary>Asks a running supervisor to stop its host. True when it answered.</summary>
     public static async Task<bool> RequestStopAsync(string pipeName, TimeSpan timeout)
@@ -256,9 +300,10 @@ public sealed class Supervisor
     /// <summary>
     /// Writes the host's output: everything to the log, errors also to the error log, both capped in size. Every line
     /// gets the time it came (see <see cref="LogLine"/>); under <c>dotnet watch</c> a mark goes before each rebuild, and
-    /// a change of phase or a rebuild is passed on for the record.
+    /// a change of phase or a rebuild is passed on for the record. It is called on the output's threads, where an
+    /// exception would end the supervisor and the host with it: a line that cannot be written is lost, nothing more.
     /// </summary>
-    private sealed class LogSink : IDisposable
+    internal sealed class LogSink : IDisposable
     {
         private readonly Lock _gate = new();
         private readonly string _logPath;
@@ -268,13 +313,14 @@ public sealed class Supervisor
         private readonly LineStamper _errorStamper = new();
         private readonly RebuildDetector? _rebuilds;
         private readonly WatchPhaseTracker? _phases;
-        private readonly Action<string, bool, DateTimeOffset?>? _onWatch;
-        private StreamWriter _log;
-        private StreamWriter _errors;
+        private readonly Action<WatchChange>? _onWatch;
 
-        // onWatch: under dotnet watch, what to tell when the phase changes or a rebuild begins (the phase, whether the
-        // last change failed to build, and the time of the rebuild's mark when one began); null without watch.
-        public LogSink(string logPath, string errorPath, long maxBytes, Action<string, bool, DateTimeOffset?>? onWatch)
+        // Null while a log cannot be opened (again, after it was moved aside): every line tries to open it.
+        private StreamWriter? _log;
+        private StreamWriter? _errors;
+
+        // onWatch: under dotnet watch, what to tell when the phase changes or a rebuild begins; null without watch.
+        public LogSink(string logPath, string errorPath, long maxBytes, Action<WatchChange>? onWatch)
         {
             _logPath = logPath;
             _errorPath = errorPath;
@@ -306,8 +352,18 @@ public sealed class Supervisor
                     _errors = Append(_errors, _errorPath, _errorStamper, line, now);
                 }
 
-                if (_phases?.Read(line) == true || rebuild) {
-                    _onWatch!(_phases!.Phase, _phases.LastBuildFailed, rebuild ? now : null);
+                if (_phases?.Read(line, now) == true || rebuild) {
+                    _onWatch!(new WatchChange(_phases!.Phase, _phases.LastBuildFailed, rebuild ? now : null, _phases.Assumed));
+                }
+            }
+        }
+
+        /// <summary>Under watch, gives up a change that watch has fallen quiet about (<see cref="WatchPhaseTracker.Settle"/>).</summary>
+        public void Settle()
+        {
+            lock (_gate) {
+                if (_phases?.Settle(DateTimeOffset.UtcNow) == true) {
+                    _onWatch!(new WatchChange(_phases.Phase, _phases.LastBuildFailed, null, _phases.Assumed));
                 }
             }
         }
@@ -320,25 +376,26 @@ public sealed class Supervisor
             }
         }
 
-        private StreamWriter Append(StreamWriter writer, string path, LineStamper stamper, string line, DateTimeOffset now)
+        private StreamWriter? Append(StreamWriter? writer, string path, LineStamper stamper, string line, DateTimeOffset now)
         {
             try {
-                if (writer.BaseStream.Length > _maxBytes) {
+                if (writer is not null && writer.BaseStream.Length > _maxBytes) {
                     writer.Dispose();
+                    writer = null;
                     try {
                         File.Move(path, LogNames.Previous(path), overwrite: true);
                     }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
                         // A reader holds the log: keep appending to it and try again later.
                     }
-
-                    writer = Open(path);
                 }
 
+                writer ??= Open(path);
                 writer.Write(stamper.Apply(line + writer.NewLine, now));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException) {
-                // A line that cannot be written is lost; the host it came from is not.
+                // A line that cannot be written is lost; the host it came from is not. A log that could not be opened
+                // is tried again with the next line.
             }
 
             return writer;
@@ -352,11 +409,14 @@ public sealed class Supervisor
         public void Dispose()
         {
             lock (_gate) {
-                _log.Dispose();
-                _errors.Dispose();
+                _log?.Dispose();
+                _errors?.Dispose();
             }
         }
     }
+
+    /// <summary>What the output under watch says now: the phase, whether the last change built, when a rebuild began.</summary>
+    internal readonly record struct WatchChange(string Phase, bool LastBuildFailed, DateTimeOffset? RebuildAt, bool Assumed);
 
     /// <summary>A job that ends every process in it when this supervisor ends, however it ends: no orphans.</summary>
     [SupportedOSPlatform("windows")]

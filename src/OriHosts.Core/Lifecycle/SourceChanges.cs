@@ -3,16 +3,20 @@ using System.Text.RegularExpressions;
 using OriHosts.Discovery;
 using OriHosts.Io;
 using OriHosts.Launch;
-using OriHosts.Logs;
 using OriHosts.State;
 
 namespace OriHosts.Lifecycle;
 
 /// <summary>
-/// Finds a file saved after a time in the folders <c>dotnet watch</c> watches for a project: its own folder and those
-/// of the projects it references, as their project files name them. Watch (SDK 11.0.100) reacts to a save of any item
-/// of the project, a .txt or .md as much as a .cs, so every file counts except those in bin, obj, node_modules and
-/// dot-folders, and dot-files. A look stops at the first file found, and after <see cref="MaxEntries"/> entries.
+/// Finds a source file saved after a time in the folders <c>dotnet watch</c> watches for a project: its own folder and
+/// those of the projects it references, as their project files name them. A source file is one a build or hot reload
+/// takes the app's code from, by its extension (<see cref="SourceExtensions"/>): code, Razor, styles and scripts,
+/// resources, project and MSBuild files. Watch on SDK 11.0.100 reacts to any file in those folders, a log or a
+/// database the app writes as much as a .cs; older SDKs watch only the project's items. Neither changes what the app
+/// runs unless it is a source file, and an app may write its own files there all the time: those never count.
+/// Skipped too: bin, obj, App_Data, node_modules, bower_components, jspm_packages and dot-folders, dot-files, and a
+/// file whose time is ahead of the clock. A look stops at the first file found, and after <see cref="MaxEntries"/>
+/// entries.
 /// </summary>
 public static partial class SourceChanges
 {
@@ -29,9 +33,23 @@ public static partial class SourceChanges
     /// <summary>The most projects followed through their references.</summary>
     private const int MaxProjects = 64;
 
-    private static readonly string[] SkippedFolders = ["bin", "obj", "node_modules"];
+    private const string Sources =
+        ".cs .vb .fs .fsi .razor .cshtml .vbhtml .css .scss .sass .less .js .mjs .cjs .ts .tsx .jsx .html .htm .resx .xaml " +
+        ".csproj .vbproj .fsproj .props .targets";
 
-    [GeneratedRegex("""<ProjectReference\s[^>]*?Include\s*=\s*"([^"]+)"|<ProjectReference\s[^>]*?Include\s*=\s*'([^']+)'""")]
+    /// <summary>The extensions of the files that count as a save of the app's code.</summary>
+    public static readonly IReadOnlySet<string> SourceExtensions =
+        new HashSet<string>(Sources.Split(' '), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How far ahead of the clock a file's time may be and still count (a file system that rounds it up).</summary>
+    private static readonly TimeSpan ClockTolerance = TimeSpan.FromSeconds(2);
+
+    private static readonly string[] SkippedFolders = ["bin", "obj", "App_Data", "node_modules", "bower_components", "jspm_packages"];
+
+    // Without backtracking: a project file with many unclosed tags is read in time in proportion to its length.
+    [GeneratedRegex(
+        """<ProjectReference\s[^>]*?Include\s*=\s*"([^"]+)"|<ProjectReference\s[^>]*?Include\s*=\s*'([^']+)'""",
+        RegexOptions.NonBacktracking)]
     private static partial Regex ProjectReference();
 
     /// <summary>
@@ -80,11 +98,17 @@ public static partial class SourceChanges
     }
 
     /// <summary>
-    /// The first file in the folders last written after <paramref name="since"/>; null when there is none, and when
-    /// the look ran past <paramref name="maxEntries"/> entries first.
+    /// The first source file in the folders last written after <paramref name="since"/> and not ahead of
+    /// <paramref name="now"/> (the clock when not given); null when there is none, and when the look ran past
+    /// <paramref name="maxEntries"/> entries first.
     /// </summary>
-    public static string? NewerThan(IEnumerable<string> folders, DateTimeOffset since, int maxEntries = MaxEntries)
+    public static string? NewerThan(
+        IEnumerable<string> folders,
+        DateTimeOffset since,
+        int maxEntries = MaxEntries,
+        DateTimeOffset? now = null)
     {
+        DateTimeOffset latest = (now ?? DateTimeOffset.UtcNow) + ClockTolerance;
         var options = new EnumerationOptions {
             RecurseSubdirectories = true,
             IgnoreInaccessible = true,
@@ -101,7 +125,11 @@ public static partial class SourceChanges
             // Only what ends the look comes out: a newer file, or the entry one past the limit.
             entries.ShouldIncludePredicate = (ref entry) =>
                 ++visited > maxEntries ||
-                (!entry.IsDirectory && entry.FileName is not ['.', ..] && entry.LastWriteTimeUtc > since);
+                (!entry.IsDirectory &&
+                    entry.FileName is not ['.', ..] &&
+                    entry.LastWriteTimeUtc > since &&
+                    entry.LastWriteTimeUtc <= latest &&
+                    SourceExtensions.Contains(Path.GetExtension(entry.FileName).ToString()));
             foreach ((string? path, bool newer) in entries) {
                 return visited > maxEntries ? null : newer ? path : null;
             }
@@ -125,19 +153,8 @@ public static partial class SourceChanges
         return false;
     }
 
-    /// <summary>
-    /// The time of the last change watch has taken in for a run: when its last rebuild began, else when it started. A
-    /// record without the rebuild's time (from an older supervisor) has it read from the log's last rebuild mark.
-    /// </summary>
-    public static DateTimeOffset TakenIn(RunState run, bool readLog)
-    {
-        if (run.RebuildAt is { } rebuild) {
-            return rebuild;
-        }
-
-        DateTimeOffset? marked = readLog ? LogTailer.MarkerTime(run.Log, LogMarker.Rebuild) : null;
-        return marked > run.Started ? marked.Value : run.Started;
-    }
+    /// <summary>The time of the last change watch has taken in for a run: when its last rebuild began, else when it started.</summary>
+    public static DateTimeOffset TakenIn(RunState run) => run.RebuildAt ?? run.Started;
 }
 
 /// <summary>
@@ -150,7 +167,6 @@ public sealed class UnseenChanges
 {
     private IReadOnlyList<string>? _folders;
     private TimeSpan? _since;
-    private DateTimeOffset? _logged;
 
     /// <summary>The file saved after the last change watch took in, which it did not react to in time; null if none.</summary>
     public string? NotTakenIn { get; private set; }
@@ -158,10 +174,14 @@ public sealed class UnseenChanges
     /// <summary>
     /// True while the host should not be taken as it is yet: it is settled, a file was saved after the last change
     /// watch took in, and watch still has time to react. <paramref name="now"/> is the time into the wait.
+    /// <para>
+    /// Only a run whose record keeps the watch phase is looked at: a supervisor that keeps no phase (orihosts 0.1.0)
+    /// keeps no time of the last rebuild either, and its host is waited for as it always was, with no look at the files.
+    /// </para>
     /// </summary>
     public bool Hold(RunningHost host, TimeSpan now)
     {
-        if (host.Run is not { Watch: true, Project: { } project } run || !Settled(host)) {
+        if (host.Run is not { Watch: true, Phase: not null, Project: { } project } run || !Settled(host)) {
             _since = null;
             NotTakenIn = null;   // watch is at work: whatever it did not react to before, it may take in now
             return false;
@@ -172,14 +192,7 @@ public sealed class UnseenChanges
         }
 
         _folders ??= SourceChanges.Folders(project);
-        string? newer = SourceChanges.NewerThan(_folders, SourceChanges.TakenIn(run, readLog: false));
-        if (newer is not null && run.RebuildAt is null) {
-            // No rebuild time in the record: an older supervisor's, or no rebuild yet. The log's mark says which,
-            // read once for the wait.
-            _logged ??= SourceChanges.TakenIn(run, readLog: true);
-            newer = SourceChanges.NewerThan(_folders, _logged.Value);
-        }
-
+        string? newer = SourceChanges.NewerThan(_folders, SourceChanges.TakenIn(run));
         if (newer is null) {
             _since = null;
             return false;

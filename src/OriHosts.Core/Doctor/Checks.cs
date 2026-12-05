@@ -5,6 +5,7 @@ using OriHosts.Io;
 using OriHosts.Lifecycle;
 using OriHosts.Platform;
 using OriHosts.Security;
+using OriHosts.State;
 using OriHosts.Tools;
 
 namespace OriHosts.Doctor;
@@ -162,7 +163,7 @@ internal sealed class StaleStateCheck : ICheck
 {
     public IEnumerable<Finding> Run(DoctorContext context)
     {
-        int stale = context.States.Count(s => s.Exited || !context.Killer.IsRunning(s.SupervisorPid));
+        int stale = context.States.Count(s => !RunLiveness.Runs(s, context.Killer.IsRunning, context.Processes));
         if (stale > 0) {
             yield return new Finding(
                 Section.Hosts,
