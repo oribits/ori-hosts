@@ -51,9 +51,15 @@ Commands that take a `<name>` accept the name of a catalog project, a protected 
   takes the place of the repository's name.
 - Inside a repository that has an `orihosts.json`, a host's short name from that file means that host.
   `orihosts start api` works in `C:\Code\shop`; elsewhere you type `shop/api`.
+- A worktree copy of a project (a coding agent's copy in `<repository>\.claude\worktrees\<tree>\`) is a host of
+  its own, named after the same project in the main checkout plus `@tree`: `shop@fix-cart`, `shop/api@fix-cart`.
+  It has its own record and log. Inside a worktree, its copies are in the catalog too, so
+  `orihosts start shop@fix-cart` works there; elsewhere, start it by its path. Inside a worktree with its own
+  `orihosts.json`, a short name means the copy: `orihosts up` there starts `shop/api@fix-cart`, not `shop/api`.
 - A name is matched without regard to case: first exactly, then as the start of a name, then anywhere in a name.
   A name that is exactly a known host's picks only that host and its worktree copies, so `shop` never reaches
-  `shop-prod`.
+  `shop-prod`. Where a command acts on one host (`stop` without `--all`, `down` with one name, `restart`, `logs`,
+  `info`), a host with exactly that name wins over its copies: `stop shop` leaves `shop@fix-cart` running.
 - A protected host is picked for `start` by its full name only. Part of its name never picks it.
 - Where a command acts on one host or project and the name matches several, it stops and lists them. Be more
   specific, or type the full name. The exit code is `2`.
@@ -107,7 +113,9 @@ would otherwise print as they go ("Starting…", the phases) goes to standard er
   `restart`, `stop` or `build`), `outcome` and `dryRun`, an entry has what is known of `pid`, `url`, `urls`,
   `status`, `healthCode`, `profile`, `log`, `elapsedMs` and `message`. A start that failed adds `errors` (the build
   errors found in its log: `file`, `line`, `column`, `severity`, `code`, `message`, `project`) and `logTail`; a
-  `build` that failed adds `errors`.
+  `build` that failed adds `errors`. A start refused for a taken port adds `port` (`port`, `holderPid`,
+  `holderName`, and `holderKind` when the holder is a host) and, when the holder is the same project in the main
+  checkout or another worktree, `hint`.
 - `error` is there only when the command ended on a failure of its own, such as a name that matches nothing or a
   broken config: `kind` is `not-found`, `usage`, `config`, `refused`, `failed` or `interrupted`, and `message` says
   what happened. The results gathered before it are still listed.
@@ -172,8 +180,9 @@ once, to `localhost` (see [How it works](how-it-works.md#health)):
 | `no port` | It listens on no port, so there is nothing to ask. |
 | `running` | Its `orihosts.json` says `"health": { "type": "process" }`: healthy while it runs. |
 
-Kind is one of `dev` (runs from a catalog project), `worktree` (runs from a worktree copy of a repository, named
-`name@tree`), `instance` (a named copy from the user config), `protected`, or `published` (any other .NET app).
+Kind is one of `dev` (runs from a catalog project), `worktree` (runs from a worktree copy of a repository in
+`.claude\worktrees\<tree>`, named `name@tree`, with its own project and log), `instance` (a named copy from the user
+config), `protected`, or `published` (any other .NET app).
 
 ### info
 
@@ -388,9 +397,11 @@ orihosts kill [<name>] [options]
 | `--dry-run` | Say what would happen and change nothing. |
 | `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
-Give a name, a pid, `--id` or `--port`; with none of them the exit code is `2`. When the name matches hosts with
-different names, the command stops with exit code `2` unless you add `--all`. When nothing matches, it warns and
-exits with `0`. A pid, `--id` and `--port` find the host wherever it runs, also beyond the roots.
+Give a name, a pid, `--id` or `--port`; with none of them the exit code is `2`. A host with exactly the name given
+wins over its worktree copies, so `stop shop` stops `shop` and `stop shop@fix-cart` only that copy. When the name
+matches hosts with different names otherwise, the command stops with exit code `2` unless you add `--all`, which
+takes the copies too. When nothing matches, it warns and exits with `0`. A pid, `--id` and `--port` find the host
+wherever it runs, also beyond the roots.
 
 A host `orihosts` started is asked to stop: it gets Ctrl+C and `stop.graceSec` seconds (10 by default) to finish,
 then it is ended. Any other host, or any host with `--now`, is ended at once together with its process tree and
@@ -413,8 +424,10 @@ orihosts restart <name> [options]
 | `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
 Stops the host and starts it again with the launch profile it was running with, under `dotnet watch` if it was. A
-host that is not running is started. Only a host of kind `dev`, or a protected host with `--force`, can be
-restarted. For any other kind the tool does not know how it was started, and the command fails with exit code `1`. It waits as `start` does, with the timeout from the config.
+host that is not running is started. Only a host of kind `dev` or `worktree`, or a protected host with `--force`,
+can be restarted; a `worktree` host is started again from its own copy of the project. For any other kind the tool
+does not know how it was started, and the command fails with exit code `1`. It waits as `start` does, with the
+timeout from the config.
 
 ### killall
 

@@ -37,6 +37,17 @@ Each app gets a name and a kind:
 
 When more than one applies, `protected` wins over `instance`, and `instance` over `dev` or `worktree`.
 
+A worktree is a copy of a repository that a coding agent works in, at `<repository>\.claude\worktrees\<tree>\`.
+An app that runs from one is a `worktree` host, even when the project sits at the repository's root and the copy is
+therefore inside the main project's folder. It is a host of its own: its project file and launch settings are the
+copy's, its name is the main checkout's name for that project plus `@tree` (`shop@fix-cart`), and its record, log
+and stop pipe go by that name, apart from the main checkout's. Its health settings and environment come from the
+main checkout's `orihosts.json`, unless the copy has an `orihosts.json` of its own. The scan never enters a
+worktree (it skips folders whose name starts with a dot); when a command runs inside one, the copies of that
+repository's projects are added to the catalog for that command only, and nothing about them is written to the
+cache. A host started before worktree hosts had names of their own keeps the name it was started by until it
+stops.
+
 Its address comes from the launch profile whose ports it listens on, https first. Its launcher is the outermost
 `dotnet run` or `dotnet watch` above it; stopping a host also ends that launcher, so `dotnet watch` does not start
 it again.

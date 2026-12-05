@@ -115,9 +115,75 @@ public class DiscoveryTests
         Assert.Equal("shop@fix-cart", copy.Name);
         Assert.Equal(HostKind.Worktree, copy.Kind);
         Assert.True(copy.Listed);
+        Assert.Equal("https", copy.Profile);
+
+        // Its entry is the copy's project, not the main checkout's, so a restart or a log goes to the copy.
+        Assert.Equal("shop@fix-cart", copy.Entry!.Name);
+        Assert.Equal("fix-cart", copy.Entry.Worktree);
+        Assert.Equal(@"C:\Code\Acme\shop\.claude\worktrees\fix-cart\src\Shop.Web\Shop.Web.csproj", copy.Entry.ProjectFile);
+        Assert.Equal(@"C:\Code\Acme\shop\.claude\worktrees\fix-cart", copy.Entry.Repo);
         RunningHost unknown = hosts.Single(h => h.Pid == 31);
         Assert.Equal("Importer@spike", unknown.Name);
         Assert.False(unknown.Listed);
+    }
+
+    [Fact]
+    public void A_worktree_copy_of_a_project_at_the_repository_root_is_not_the_main_host()
+    {
+        Project("shop", @"C:\Code\Acme\shop", @"C:\Code\Acme\shop", "Shop.Web", "http://localhost:7461");
+        Process(32, @"C:\Code\Acme\shop\bin\Debug\net10.0\Shop.Web.exe", ports: [7461]);
+        Process(33, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\bin\Debug\net10.0\Shop.Web.exe");
+
+        IReadOnlyList<RunningHost> hosts = Discover();
+
+        RunningHost main = hosts.Single(h => h.Pid == 32);
+        Assert.Equal(("shop", HostKind.Dev), (main.Name, main.Kind));
+        RunningHost copy = hosts.Single(h => h.Pid == 33);
+        Assert.Equal(("shop@fix-cart", HostKind.Worktree), (copy.Name, copy.Kind));
+        Assert.Equal(@"C:\Code\Acme\shop\.claude\worktrees\fix-cart", copy.Entry!.ProjectDir);
+    }
+
+    [Fact]
+    public void A_worktree_host_carries_its_own_project()
+    {
+        using var temp = new TempFolder();
+        temp.CreateFolder(Path.Combine("shop", ".git"));
+        string mainFile = temp.WriteProject("shop", "Shop.Web", "http://localhost:7461");
+        temp.Write(Path.Combine("shop", ".claude", "worktrees", "fix-cart", ".git"), "gitdir: elsewhere");
+        string copyFile = temp.WriteProject(Path.Combine("shop", ".claude", "worktrees", "fix-cart"), "Shop.Web", "http://localhost:7521");
+        _catalog.Add(ProjectReader.Read(mainFile) with {
+            Name = "shop",
+            Settings = new HostSettings { Key = "web", ConfigFile = temp.PathTo("shop", RepoConfig.FileName), HealthPath = "/alive" },
+        });
+        Process(34, temp.PathTo("shop", ".claude", "worktrees", "fix-cart", "bin", "Debug", "net10.0", "Shop.Web.exe"), ports: [7521]);
+
+        RunningHost copy = Assert.Single(Discover(all: true));
+
+        Assert.Equal("shop@fix-cart", copy.Name);
+        Assert.Equal(copyFile, copy.Entry!.ProjectFile);
+        Assert.Equal(["http://localhost:7521"], copy.Urls);              // its own launch settings
+        Assert.Equal("profile1", copy.Profile);
+        Assert.Equal("/alive", copy.Entry.Settings!.HealthPath);         // the main checkout's settings
+    }
+
+    [Fact]
+    public void A_worktree_host_started_before_keeps_the_name_of_its_record()
+    {
+        Shop();
+        string project = @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\src\Shop.Web\Shop.Web.csproj";
+        _started.Add(new RunState {
+            Id = "Shop.Web",
+            Name = "Shop.Web",
+            Project = project,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            Log = "Shop.Web.log",
+            ErrorLog = "Shop.Web.err.log",
+        });
+        Process(35, @"C:\Code\Acme\shop\.claude\worktrees\fix-cart\src\Shop.Web\bin\Debug\net10.0\Shop.Web.exe");
+
+        RunningHost copy = Assert.Single(Discover());
+
+        Assert.Equal(("Shop.Web", HostKind.Worktree), (copy.Name, copy.Kind));
     }
 
     [Fact]

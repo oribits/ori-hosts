@@ -107,7 +107,8 @@ public static class LifecycleCommands
         bool noWait,
         int? timeout,
         bool dryRun,
-        CancellationToken cancellation) =>
+        CancellationToken cancellation,
+        string action = "start") =>
         StartAsync(
             context,
             entry.Name,
@@ -116,7 +117,7 @@ public static class LifecycleCommands
             noWait,
             timeout,
             dryRun,
-            "start",
+            action,
             cancellation);
 
     /// <summary>
@@ -141,7 +142,11 @@ public static class LifecycleCommands
         catch (HostRefusedException e) {
             context.Error(e.Message);
             string refused = Redactor.Redact(e.Message).Value;
-            return context.Record(new HostActionJson(name, action, ActionOutcomes.Refused, dryRun, Message: refused));
+            PortConflictJson? port = e is { Port: { } taken, HolderPid: { } holder } ?
+                new PortConflictJson(taken, holder, e.HolderName, e.HolderKind) :
+                null;
+            return context.Record(
+                new HostActionJson(name, action, ActionOutcomes.Refused, dryRun, Message: refused, Port: port, Hint: e.Hint));
         }
 
         IAnsiConsole console = context.Progress;
@@ -303,9 +308,11 @@ public static class LifecycleCommands
                     all: everything || pid is not null || onPort is not null,
                     health: false,
                     cancellation: cancellation);
+                // One host by name means that very host, not its worktree copies; --all takes them all.
                 IReadOnlyList<RunningHost> found = pid is not null ? [.. hosts.Where(h => h.Pid == pid)] :
                     onPort is not null ? [.. hosts.Where(h => h.Ports.Contains(onPort.Value))] :
-                    context.Workspace.SelectRunning(hosts, wanted!);
+                    everything ? context.Workspace.SelectRunning(hosts, wanted!) :
+                    context.Workspace.SelectOneRunning(hosts, wanted!);
                 if (found.Count == 0) {
                     string asked = pid is not null ? $"pid {pid}" : onPort is not null ? $"port {onPort}" : $"'{wanted}'";
                     string message = $"No running host matches {asked}." +
@@ -401,7 +408,9 @@ public static class LifecycleCommands
                 bool force = parse.GetValue(Force);
                 bool dryRun = parse.GetValue(DryRun);
                 var options = new StartOptions { NoBuild = parse.GetValue(noBuild), Open = parse.GetValue(open), Force = force };
-                IReadOnlyList<RunningHost> found = await context.Workspace.RunningAsync(wanted, health: false, cancellation: cancellation);
+                IReadOnlyList<RunningHost> found = context.Workspace.SelectOneRunning(
+                    await context.Workspace.RunningAsync(health: false, cancellation: cancellation),
+                    wanted);
                 if (found.Count > 1) {
                     throw new CliException(
                         $"'{wanted}' matches several hosts: {string.Join(", ", found.Select(h => h.Name))}. Be more specific.",
@@ -415,7 +424,7 @@ public static class LifecycleCommands
                 }
 
                 RunningHost host = found[0];
-                string target;
+                CatalogEntry? entry = null;
                 if (host.Protected) {
                     if (!force) {
                         string refused = $"{host.Name} is protected: add --force to restart it anyway. {host.Guard!.Note}".TrimEnd();
@@ -429,21 +438,16 @@ public static class LifecycleCommands
                             Message: refused));
                         return Report(context);
                     }
-
-                    target = host.Name;
                 }
-                else if (host.Kind != HostKind.Dev || host.Entry is null) {
+                else if (host.Kind is not (HostKind.Dev or HostKind.Worktree) || host.Entry is null) {
                     throw new CliException(
                         $"{host.Name} is a {Render.KindName(host.Kind)} host: " +
                         "it was not started from a catalog project, so its recipe is unknown. " +
                         "Stop it and start it the way it was started.");
                 }
                 else {
-                    // By name when the catalog knows it; by path when it was started from outside the roots.
-                    CatalogEntry entry = host.Entry;
-                    target = context.Workspace.Entries.Any(e => string.Equals(e.Name, entry.Name, StringComparison.OrdinalIgnoreCase)) ?
-                        entry.Name :
-                        entry.ProjectFile;
+                    // The project it runs from: a worktree copy's own, not the main checkout's.
+                    entry = host.Entry;
                     options = options with { LaunchProfile = host.Profile, Watch = host.Launcher.Kind == Launcher.DotnetWatch };
                 }
 
@@ -465,7 +469,13 @@ public static class LifecycleCommands
                 }
 
                 context.Progress.MarkupLineInterpolated($"Stopped {host.Name} (pid {host.Pid}).");
-                await StartAsync(context, target, options, noWait: false, timeout: null, dryRun: false, cancellation, "restart");
+                if (entry is null) {
+                    await StartAsync(context, host.Name, options, noWait: false, timeout: null, dryRun: false, cancellation, "restart");
+                }
+                else {
+                    await StartAsync(context, entry, options, noWait: false, timeout: null, dryRun: false, cancellation, "restart");
+                }
+
                 return Report(context);
             });
         });
@@ -531,10 +541,11 @@ public static class LifecycleCommands
         command.SetAction((parse, cancellation) => context.RunAsync(async () => {
             string wanted = parse.GetValue(name)!;
             HostWorkspace workspace = context.Workspace;
-            RunningHost? running =
-                (await workspace.RunningAsync(wanted, all: true, health: false, cancellation: cancellation)).FirstOrDefault();
+            IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(all: true, health: false, cancellation: cancellation);
+            RunningHost? running = workspace.SelectOneRunning(hosts, wanted).FirstOrDefault();
             CatalogEntry? entry = running?.Entry ?? workspace.FindEntries(wanted).FirstOrDefault();
-            IReadOnlyList<LogFile> files = new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? wanted, entry, running);
+            IReadOnlyList<LogFile> files =
+                new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? entry?.Name ?? wanted, entry, running);
             LogFile? file = parse.GetValue(errors) ? files.FirstOrDefault(f => f.Source == LogSource.CapturedErrors) :
                 parse.GetValue(app) ? files.FirstOrDefault(f => f.Source == LogSource.App) :
                 files.FirstOrDefault(f => f.Source == LogSource.Captured) ?? files.FirstOrDefault();

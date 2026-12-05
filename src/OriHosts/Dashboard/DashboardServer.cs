@@ -200,7 +200,7 @@ public sealed class DashboardServer : IAsyncDisposable
                     if (host.Protected) {
                         prepare = () => lifecycle.Prepare(host.Name, options);
                     }
-                    else if (host.Kind == HostKind.Dev && host.Entry is { } entry) {
+                    else if (host.Kind is HostKind.Dev or HostKind.Worktree && host.Entry is { } entry) {
                         options = options with { LaunchProfile = host.Profile, Watch = host.Launcher.Kind == Launcher.DotnetWatch };
                         prepare = () => lifecycle.Prepare(entry, options);
                     }
@@ -275,7 +275,7 @@ public sealed class DashboardServer : IAsyncDisposable
                     foreach (CatalogEntry entry in keys
                         .Select(key => workspace.HostsOf(repo).FirstOrDefault(e => e.Settings!.Key == key))
                         .OfType<CatalogEntry>()) {
-                        foreach (RunningHost? host in running.Where(h => h.Kind == HostKind.Dev &&
+                        foreach (RunningHost? host in running.Where(h => h.Kind is HostKind.Dev or HostKind.Worktree &&
                             h.Entry is not null &&
                             PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))) {
                             if (await lifecycle.StopAsync(host, cancellation: context.RequestAborted)) {
@@ -630,10 +630,10 @@ public sealed class DashboardServer : IAsyncDisposable
             throw new BadRequestException("Say which host: ?name=…");
         }
 
-        RunningHost? running =
-            (await workspace.RunningAsync(name, all: true, health: false, cancellation: context.RequestAborted)).FirstOrDefault();
+        IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(all: true, health: false, cancellation: context.RequestAborted);
+        RunningHost? running = workspace.SelectOneRunning(hosts, name).FirstOrDefault();
         CatalogEntry? entry = running?.Entry ?? workspace.FindEntries(name).FirstOrDefault();
-        return new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? name, entry, running);
+        return new LogLocator(workspace.Paths.LogDir).Find(running?.Name ?? entry?.Name ?? name, entry, running);
     }
 
     /// <summary>The log asked for: errors, the app's own, or else the captured output (or whatever there is).</summary>

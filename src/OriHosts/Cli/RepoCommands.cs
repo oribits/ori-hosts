@@ -181,7 +181,8 @@ public static class RepoCommands
                         await workspace.RunningAsync(all: everything, health: false, cancellation: cancellation);
                     IReadOnlyList<RunningHost> found = int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) ?
                         [.. running.Where(h => h.Pid == pid)] :
-                        workspace.SelectRunning(running, name);
+                        everything ? workspace.SelectRunning(running, name) :
+                        workspace.SelectOneRunning(running, name);
                     if (found.Count == 0) {
                         string message = $"No running host matches '{name}'.";
                         context.Warn(message);
@@ -205,7 +206,7 @@ public static class RepoCommands
                 IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(health: false, cancellation: cancellation);
                 foreach (CatalogEntry entry in EntriesOf(context, repo, keys)) {
                     var mine = hosts
-                        .Where(h => h.Kind is HostKind.Dev or HostKind.Protected &&
+                        .Where(h => h.Kind is HostKind.Dev or HostKind.Worktree or HostKind.Protected &&
                             h.Entry is not null &&
                             PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
                         .ToList();

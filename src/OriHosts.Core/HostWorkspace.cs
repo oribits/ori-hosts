@@ -164,6 +164,19 @@ public sealed class HostWorkspace : IDisposable
     public IReadOnlyList<RunningHost> SelectRunning(IEnumerable<RunningHost> hosts, string name) =>
         NameMatcher.Select(hosts, ByShortName(name)?.Name ?? name, h => h.Name, KnownNames(), h => h.Entry?.Name);
 
+    /// <summary>
+    /// The hosts a name means when one host is wanted: a host with exactly that name wins over its worktree copies
+    /// (name@tree) and what else belongs to it, so "shop" means shop while shop@fix-cart runs. Without such a host,
+    /// the same as <see cref="SelectRunning"/>.
+    /// </summary>
+    public IReadOnlyList<RunningHost> SelectOneRunning(IEnumerable<RunningHost> hosts, string name)
+    {
+        IReadOnlyList<RunningHost> found = SelectRunning(hosts, name);
+        string wanted = ByShortName(name)?.Name ?? name;
+        var exact = found.Where(h => string.Equals(h.Name, wanted, StringComparison.OrdinalIgnoreCase)).ToList();
+        return exact.Count > 0 ? exact : found;
+    }
+
     public IReadOnlyList<CatalogEntry> FindEntries(string name) =>
         ByShortName(name) is { } here ? [here] : NameMatcher.Select(Entries, name, e => e.Name);
 
@@ -192,8 +205,9 @@ public sealed class HostWorkspace : IDisposable
                 return known;
             }
 
+            // Out of the catalog: by its project's name, or as a worktree copy of a project the catalog knows.
             CatalogEntry entry = ProjectReader.Read(file);
-            return entry with { Name = entry.Project };
+            return entry with { Name = entry.Worktree is null ? entry.Project : CatalogScanner.WorktreeName(entry, [.. Entries]) };
         }
 
         IReadOnlyList<CatalogEntry> found = FindEntries(nameOrPath);

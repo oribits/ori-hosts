@@ -51,6 +51,12 @@ public sealed record CatalogEntry
 
     public required string RepoName { get; init; }
 
+    /// <summary>
+    /// The tree's name when the project is a worktree copy (&lt;repo&gt;\.claude\worktrees\&lt;tree&gt;); null in the main
+    /// checkout. Repo is then the tree's folder and RepoName the main checkout's name.
+    /// </summary>
+    public string? Worktree { get; init; }
+
     public string Framework { get; init; } = "";
 
     public IReadOnlyList<LaunchProfile> Profiles { get; init; } = [];

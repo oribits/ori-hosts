@@ -16,6 +16,20 @@ namespace OriHosts.Lifecycle;
 public sealed class HostRefusedException : Exception
 {
     public HostRefusedException(string message) : base(message) { }
+
+    /// <summary>The port a start was refused for, when it was refused for a port.</summary>
+    public int? Port { get; init; }
+
+    public int? HolderPid { get; init; }
+
+    /// <summary>The host that holds the port, or else its process's name.</summary>
+    public string? HolderName { get; init; }
+
+    /// <summary>The holder's kind (dev, worktree…) when it is a host.</summary>
+    public string? HolderKind { get; init; }
+
+    /// <summary>What to do about it, when there is more to say than the message.</summary>
+    public string? Hint { get; init; }
 }
 
 public sealed record StartOptions
@@ -101,7 +115,9 @@ public sealed class HostLifecycle
         DiscoveryInput snapshot = _workspace.TakeSnapshot();
         IReadOnlyList<int> wanted = UrlPorts.PortsOf(profile?.Urls ?? []);
         var same = _workspace.Discovery.Discover(snapshot)
-            .Where(h => h.Kind == HostKind.Dev && h.Entry is not null && PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
+            .Where(h => h.Kind is HostKind.Dev or HostKind.Worktree &&
+                h.Entry is not null &&
+                PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
             .Where(h => wanted.Count == 0 || h.Ports.Any(wanted.Contains))
             .ToList();
         if (same.Count > 0) {
@@ -121,7 +137,7 @@ public sealed class HostLifecycle
             EnsureGuardsPass(containing);
         }
 
-        EnsurePortsFree(snapshot, wanted);
+        EnsurePortsFree(snapshot, wanted, entry);
 
         var arguments = new List<string>(watch ? ["watch", "--non-interactive", "run"] : ["run"]) { "--project", entry.ProjectFile };
         if (profile is not null) {
@@ -147,8 +163,15 @@ public sealed class HostLifecycle
         };
 
         // One run per host: the record and the logs go by the host's name, so a second run (another profile, or
-        // a start typed again while the first still builds) would take them from the first.
+        // a start typed again while the first still builds) would take them from the first. Two names can make the
+        // same file name too (shop/web and shop@web), and the second would take the first's.
         if (_workspace.States.Get(plan.Id) is { Exited: false } current && _workspace.Killer.IsRunning(current.SupervisorPid)) {
+            if (!string.Equals(current.Name, entry.Name, StringComparison.OrdinalIgnoreCase)) {
+                throw new HostRefusedException(
+                    $"{entry.Name} would share its record and logs ({plan.Id}) with {current.Name}, which orihosts started " +
+                    $"and which still runs. 'orihosts stop {current.Name}' first, or start this one by another name.");
+            }
+
             throw new HostRefusedException(
                 $"{entry.Name} is already started by orihosts" +
                 $"{(current.Profile is null ? "" : $" with profile {current.Profile}")} and is still building or running. " +
@@ -182,7 +205,7 @@ public sealed class HostLifecycle
         }
 
         EnsureGuardsPass(guard);
-        EnsurePortsFree(snapshot, guard.Ports);
+        EnsurePortsFree(snapshot, guard.Ports, null);
         LaunchPlan plan = NewPlan(guard.Name, exe, [], guard.Path, guard.Start.Env);
         return new StartPreparation(plan, [], Protected: true, guard.Ports.Count > 0);
     }
@@ -246,17 +269,57 @@ public sealed class HostLifecycle
         };
     }
 
-    /// <summary>The one place that refuses a start because a port is taken.</summary>
-    private static void EnsurePortsFree(DiscoveryInput snapshot, IEnumerable<int> ports)
+    /// <summary>
+    /// The one place that refuses a start because a port is taken. The refusal names what holds the port: a host by
+    /// its name and kind, anything else by its process. When the two are a worktree copy and the main checkout of
+    /// one project, it says how to give the copy ports of its own.
+    /// </summary>
+    private void EnsurePortsFree(DiscoveryInput snapshot, IEnumerable<int> ports, CatalogEntry? starting)
     {
         foreach (int port in ports) {
-            if (PortAllocator.Holder(snapshot.Listeners, port) is { } holder) {
-                string name = snapshot.Processes.TryGetValue(holder.Pid, out ProcessInfo? process) ?
-                    $" ({Path.GetFileNameWithoutExtension(process.Name)})" :
-                    "";
-                throw new HostRefusedException($"Port {port} is taken by pid {holder.Pid}{name}. 'orihosts port {port}' says more.");
+            if (PortAllocator.Holder(snapshot.Listeners, port) is not { } holder) {
+                continue;
             }
+
+            RunningHost? host = _workspace.Discovery.Discover(snapshot, all: true).FirstOrDefault(h => h.Pid == holder.Pid);
+            if (host is null) {
+                string? process = snapshot.Processes.TryGetValue(holder.Pid, out ProcessInfo? info) ?
+                    Path.GetFileNameWithoutExtension(info.Name) :
+                    null;
+                string by = $"Port {port} is taken by pid {holder.Pid}{(process is null ? "" : $" ({process})")}.";
+                throw new HostRefusedException($"{by} 'orihosts port {port}' says more.") {
+                    Port = port,
+                    HolderPid = holder.Pid,
+                    HolderName = process,
+                };
+            }
+
+            string kind = host.Kind.ToString().ToLowerInvariant();
+            string taken = $"Port {port} is taken by {host.Name} (pid {holder.Pid}, {kind}).";
+            string? hint = IsWorktreePair(starting, host.Entry) ?
+                "In a worktree, give this copy its own ports: 'orihosts newport' proposes free ones; put them in the " +
+                "copy's launchSettings.json or pick another profile with --launch-profile." :
+                null;
+            throw new HostRefusedException(hint is null ? $"{taken} 'orihosts port {port}' says more." : $"{taken} {hint}") {
+                Port = port,
+                HolderPid = holder.Pid,
+                HolderName = host.Name,
+                HolderKind = kind,
+                Hint = hint,
+            };
         }
+    }
+
+    /// <summary>True when one of the two is a worktree copy of the other's project, or both are copies of one project.</summary>
+    private static bool IsWorktreePair(CatalogEntry? a, CatalogEntry? b)
+    {
+        if (a is null || b is null || (a.Worktree is null && b.Worktree is null)) {
+            return false;
+        }
+
+        return PathUtil.SamePath(
+            WorktreeLocation.MapToMain(a.ProjectFile) ?? a.ProjectFile,
+            WorktreeLocation.MapToMain(b.ProjectFile) ?? b.ProjectFile);
     }
 
     /// <summary>Starts the plan under a supervisor of its own and returns at once.</summary>

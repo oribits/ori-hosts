@@ -31,9 +31,6 @@ public sealed partial class HostDiscovery
 
     public HostDiscovery(DotNetAppIdentifier? identifier = null) => _identifier = identifier ?? new DotNetAppIdentifier();
 
-    [GeneratedRegex(@"^(?<repo>.+?)[\\/]\.claude[\\/]worktrees[\\/](?<tree>[^\\/]+)[\\/](?<rest>.+)$")]
-    private static partial Regex WorktreePath();
-
     /// <summary>
     /// The .NET apps running under the roots or protected; with <paramref name="all"/>, also every other one that listens.
     /// </summary>
@@ -111,33 +108,31 @@ public sealed partial class HostDiscovery
         InstanceConfig? instance = input.Config.Instances.FirstOrDefault(i =>
             i.Ports.Any(portNumbers.Contains) && (string.IsNullOrWhiteSpace(i.Project) || PathUtil.IsUnder(app, i.Project)));
 
-        // The deepest catalog project the app runs from; failing that, a project the tool started by path.
-        CatalogEntry? entry = input.Catalog
-            .Where(e => PathUtil.IsUnder(app, e.ProjectDir))
-            .OrderByDescending(e => e.ProjectDir.Length)
-            .FirstOrDefault();
-        if (entry is null) {
-            RunState? state = input.Started.FirstOrDefault(s =>
-                s.Project is not null && PathUtil.IsUnder(app, Path.GetDirectoryName(s.Project)!));
-            if (state is not null && File.Exists(state.Project)) {
-                entry = ProjectReader.Read(state.Project!) with { Name = state.Name };
-            }
-        }
-
-        if (entry is not null) {
-            kind = HostKind.Dev;
-            name = entry.Name;
-            listed = true;
-        }
-        else if (WorktreePath().Match(app) is { Success: true } worktree) {
-            string repo = worktree.Groups["repo"].Value;
-            string rest = worktree.Groups["rest"].Value;
-            entry = input.Catalog.FirstOrDefault(e =>
-                PathUtil.SamePath(e.Repo, repo) &&
-                PathUtil.IsUnder(Path.Combine(repo, rest), Path.Combine(repo, Path.GetRelativePath(e.Repo, e.ProjectDir))));
+        // A worktree copy first: a project at the root of its repository holds its own worktrees, so the catalog
+        // alone would take a copy for the main checkout.
+        CatalogEntry? entry;
+        if (WorktreeLocation.TryParse(app, out string repo, out string tree, out _)) {
+            entry = WorktreeEntry(app, repo, tree, input);
             kind = HostKind.Worktree;
-            name = $"{entry?.Name ?? name}@{worktree.Groups["tree"].Value}";
+            name = entry?.Name ?? $"{name}@{tree}";
             listed = entry is not null;
+        }
+        else {
+            // The deepest catalog project the app runs from; failing that, a project the tool started by path.
+            entry = Deepest(input.Catalog.Where(e => e.Worktree is null), app);
+            if (entry is null) {
+                RunState? state = input.Started.FirstOrDefault(s =>
+                    s.Project is not null && PathUtil.IsUnder(app, Path.GetDirectoryName(s.Project)!));
+                if (state is not null && File.Exists(state.Project)) {
+                    entry = ProjectReader.Read(state.Project!) with { Name = state.Name };
+                }
+            }
+
+            if (entry is not null) {
+                kind = HostKind.Dev;
+                name = entry.Name;
+                listed = true;
+            }
         }
 
         LaunchProfile? profile = entry?.Profiles.FirstOrDefault(p =>
@@ -180,5 +175,53 @@ public sealed partial class HostDiscovery
             Handles = process.Handles,
             CpuTime = process.CpuTime,
         };
+    }
+
+    private static CatalogEntry? Deepest(IEnumerable<CatalogEntry> entries, string path) =>
+        entries.Where(e => PathUtil.IsUnder(path, e.ProjectDir)).OrderByDescending(e => e.ProjectDir.Length).FirstOrDefault();
+
+    /// <summary>
+    /// The project a worktree app runs from, as an entry of its own: its own project file and launch settings, named
+    /// after the same project in the main checkout (name@tree), with that project's settings when it has none of its
+    /// own. A host the tool started keeps the name its record was saved under.
+    /// </summary>
+    private static CatalogEntry? WorktreeEntry(string app, string repo, string tree, DiscoveryInput input)
+    {
+        CatalogEntry? counterpart = Deepest(input.Catalog.Where(e => e.Worktree is null), WorktreeLocation.MapToMain(app)!);
+        RunState? state = input.Started
+            .Where(s => !s.Exited && s.Project is not null && PathUtil.IsUnder(app, Path.GetDirectoryName(s.Project)!))
+            .Where(s => WorktreeLocation.TryParse(s.Project!, out string r, out string t, out _) &&
+                PathUtil.SamePath(r, repo) &&
+                string.Equals(t, tree, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(s => s.Project!.Length)
+            .FirstOrDefault();
+
+        // The catalog knows the copy when the command runs inside its tree; else it is read from the tree.
+        CatalogEntry? entry = Deepest(input.Catalog.Where(e => e.Worktree is not null), app);
+        if (entry is null && counterpart is not null) {
+            string projectFile = WorktreeLocation.MapToTree(counterpart.ProjectFile, repo, tree);
+            CatalogEntry copy = File.Exists(projectFile) ?
+                ProjectReader.Read(projectFile) :
+                counterpart with {
+                    ProjectFile = projectFile,
+                    ProjectDir = WorktreeLocation.MapToTree(counterpart.ProjectDir, repo, tree),
+                    Repo = PathUtil.Normalize(WorktreeLocation.Root(repo, tree)),
+                    Worktree = tree,
+                    Settings = null,
+                };
+            entry = copy with { Name = CatalogScanner.WorktreeName(copy, [.. input.Catalog]) };
+        }
+
+        if (entry is null && state is not null && File.Exists(state.Project)) {
+            CatalogEntry read = ProjectReader.Read(state.Project!);
+            entry = read with { Name = CatalogScanner.WorktreeName(read, [.. input.Catalog]) };
+        }
+
+        return entry is null ?
+            null :
+            entry with {
+                Name = state?.Name ?? entry.Name,
+                Settings = entry.Settings ?? counterpart?.Settings,
+            };
     }
 }

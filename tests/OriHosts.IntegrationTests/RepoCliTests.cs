@@ -145,6 +145,32 @@ public sealed class RepoCliTests : IDisposable
     }
 
     [Fact]
+    public async Task Down_inside_a_worktree_stops_its_own_hosts()
+    {
+        // A coding agent's copy of the repository, with its own orihosts.json, run next to the main checkout.
+        string tree = Path.Combine("shop", ".claude", "worktrees", "fix-cart");
+        _temp.Write(Path.Combine(tree, ".git"), "gitdir: elsewhere");
+        File.Copy(Path.Combine(_repo, RepoConfig.FileName), _temp.PathTo(tree, RepoConfig.FileName));
+        var copies = new Dictionary<string, int> { ["Shop.Api"] = 61, ["Shop.Web"] = 62 };
+        foreach ((string project, int pid) in copies) {
+            _temp.WriteProject(Path.Combine(tree, "src", project), project, "http://localhost:7501");
+            _temp.Write(Path.Combine(tree, "src", project, "bin", "Debug", "net10.0", project + ".runtimeconfig.json"), "{}");
+            _processes.Add(pid, _temp.PathTo(tree, "src", project, "bin", "Debug", "net10.0", project + ".exe"), project + ".exe");
+            _killer.Running.Add(pid);
+        }
+
+        Run("Shop.Api", 51);
+        Run("Shop.Web", 52);
+        _directory = _temp.PathTo(tree);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("down", "--json"));
+
+        Assert.Equal([62, 61], _killer.Killed);
+        List<JsonElement> results = Results(out _);
+        Assert.Equal(["shop/web@fix-cart", "shop/api@fix-cart"], results.Select(r => r.GetProperty("name").GetString()));
+    }
+
+    [Fact]
     public async Task Build_runs_dotnet_build_for_each_project_and_stops_at_a_failure()
     {
         Assert.Equal(ExitCodes.Ok, await RunAsync("build"));

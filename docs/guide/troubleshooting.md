@@ -63,7 +63,7 @@ Without `--all`, only apps under your roots, in a repository with an `orihosts.j
 protected are listed. `orihosts list --all` also shows every other .NET app that listens on a port. Check the
 `ignore` patterns in the user config too.
 
-## "Port ... is taken by pid ..."
+## "Port ... is taken by ..."
 
 Something already listens on a port of the launch profile, so the start was refused (exit code `3`). Find out what:
 
@@ -73,6 +73,17 @@ orihosts port 7401
 
 Stop it, or give the project a new block of ports: `orihosts newport` prints one with the `applicationUrl` value to
 paste into `launchSettings.json`.
+
+When the holder is a host, the message names it: "Port 7401 is taken by shop (pid 41, dev)".
+
+### The port is taken by the main checkout
+
+A worktree copy (`shop@fix-cart`) starts with the same launch settings as the main checkout, so while `shop` runs,
+the copy's ports are taken, and the other way round. The message then says so and how to fix it. Give the copy its
+own ports: `orihosts newport` proposes free ones; put them in the copy's `Properties\launchSettings.json` (in the
+worktree, not in the main checkout), or add a second profile there and start the copy with
+`--launch-profile <profile>`. The same holds for two worktrees of one project. With `--json`, the refused result
+holds `port` (the port, `holderPid`, `holderName`, `holderKind`) and `hint`.
 
 ## A start ends with exit code `4`
 

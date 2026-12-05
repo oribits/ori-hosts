@@ -93,6 +93,66 @@ public class CatalogScannerTests
         Assert.Single(new CatalogStore(file).Get(config).Entries);        // still the cache
         Assert.Equal(2, new CatalogStore(file).Refresh(config).Entries.Count);
     }
+
+    /// <summary>A repository with a project at its root, and a worktree copy of it with a project the main checkout lacks.</summary>
+    private static UserConfig Worktree(TempFolder temp)
+    {
+        temp.CreateFolder(Path.Combine("code", "shop", ".git"));
+        temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7401");
+        temp.Write(Path.Combine("code", "shop", ".claude", "worktrees", "fix-cart", ".git"), "gitdir: elsewhere");
+        temp.WriteProject(Path.Combine("code", "shop", ".claude", "worktrees", "fix-cart"), "Shop.Web", "http://localhost:7421");
+        temp.WriteProject(
+            Path.Combine("code", "shop", ".claude", "worktrees", "fix-cart", "src", "Shop.Admin"),
+            "Shop.Admin",
+            "http://localhost:7431");
+        return new UserConfig { Roots = [temp.PathTo("code")] };
+    }
+
+    [Fact]
+    public void Inside_a_worktree_its_copies_are_in_the_catalog()
+    {
+        using var temp = new TempFolder();
+        UserConfig config = Worktree(temp);
+        string file = temp.PathTo("cache", "catalog.json");
+
+        IReadOnlyList<CatalogEntry> inside =
+            new CatalogStore(file, temp.PathTo("code", "shop", ".claude", "worktrees", "fix-cart")).Get(config).Entries;
+        IReadOnlyList<CatalogEntry> outside = new CatalogStore(file, temp.PathTo("code", "shop")).Get(config).Entries;
+
+        Assert.Equal(["shop", "shop@fix-cart"], inside.Select(e => e.Name));   // only what the main checkout has
+        CatalogEntry copy = inside[1];
+        Assert.Equal("fix-cart", copy.Worktree);
+        Assert.Equal(temp.PathTo("code", "shop", ".claude", "worktrees", "fix-cart"), copy.Repo);
+        Assert.Equal([7421], copy.Ports);
+        Assert.Equal(["shop"], outside.Select(e => e.Name));
+    }
+
+    [Fact]
+    public void Worktree_entries_never_reach_the_cache()
+    {
+        using var temp = new TempFolder();
+        UserConfig config = Worktree(temp);
+        string file = temp.PathTo("cache", "catalog.json");
+
+        var store = new CatalogStore(file, temp.PathTo("code", "shop", ".claude", "worktrees", "fix-cart"));
+        Assert.Equal(2, store.Refresh(config).Entries.Count);
+
+        Assert.DoesNotContain("fix-cart", File.ReadAllText(file));
+        Assert.Equal("shop", Assert.Single(new CatalogStore(file).Get(config).Entries).Name);
+    }
+
+    [Fact]
+    public void A_worktree_project_the_main_checkout_lacks_is_named_like_the_main_checkout_would()
+    {
+        using var temp = new TempFolder();
+        UserConfig config = Worktree(temp);
+        CatalogEntry main = ProjectReader.Read(temp.PathTo("code", "shop", "Shop.Web.csproj")) with { Name = "shop" };
+        CatalogEntry admin = ProjectReader.Read(
+            temp.PathTo("code", "shop", ".claude", "worktrees", "fix-cart", "src", "Shop.Admin", "Shop.Admin.csproj"));
+
+        Assert.Equal("shop/Shop.Admin@fix-cart", CatalogScanner.WorktreeName(admin, [main]));
+        Assert.Equal(["shop", "shop/Shop.Admin@fix-cart"], CatalogScanner.Name([main, admin], config.Roots).Select(e => e.Name));
+    }
 }
 
 public class PortAllocatorTests

@@ -3,6 +3,7 @@ using OriHosts.Cli;
 using OriHosts.Config;
 using OriHosts.Core.Tests;
 using OriHosts.Health;
+using OriHosts.Launch;
 using OriHosts.Platform;
 using OriHosts.State;
 using Spectre.Console;
@@ -443,6 +444,82 @@ public sealed class CliTests : IDisposable
         Assert.True(start.GetProperty("dryRun").GetBoolean());
         Assert.StartsWith("Would start shop (profile1)", start.GetProperty("message").GetString());
         Assert.False(Directory.Exists(_paths.StateDir));
+    }
+
+    /// <summary>A worktree copy of shop, the way a coding agent makes one; returns the copy's app.</summary>
+    private string WorktreeCopy(string url)
+    {
+        string tree = Path.Combine("code", "shop", ".claude", "worktrees", "fix-cart");
+        _temp.Write(Path.Combine(tree, ".git"), "gitdir: elsewhere");
+        _temp.WriteProject(tree, "Shop.Web", url);
+        _temp.Write(Path.Combine(tree, "bin", "Debug", "net10.0", "Shop.Web.runtimeconfig.json"), "{}");
+        return _temp.PathTo(tree, "bin", "Debug", "net10.0", "Shop.Web.exe");
+    }
+
+    [Fact]
+    public async Task Stop_by_the_exact_name_leaves_the_worktree_copy()
+    {
+        RunShop();
+        _processes.Add(42, WorktreeCopy("http://localhost:7821"), "Shop.Web.exe");
+        _killer.Running.Add(42);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop"));
+        Assert.Equal([41], _killer.Killed);
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop@fix-cart"));
+        Assert.Equal([41, 42], _killer.Killed);
+    }
+
+    [Fact]
+    public async Task Restart_of_a_worktree_host_starts_the_worktree_project()
+    {
+        string copy = WorktreeCopy("http://localhost:7821");
+        _processes.Add(42, copy, "Shop.Web.exe");
+        _killer.Running.Add(42);
+        string? started = null;
+        _probe = new FakeHealthProbe();
+        _spawner.OnSpawn = () => {
+            started = LaunchPlanFile.Read(Path.Combine(_paths.StateDir, "shop_fix-cart.plan")).Project;
+            _processes.Add(43, copy, "Shop.Web.exe", started: DateTime.Now);
+            _ports.Open.Add(new Listener(43, 7821, "127.0.0.1"));
+            _killer.Running.Add(43);
+            _killer.Running.Add(_spawner.Pid);
+        };
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("restart", "shop@fix-cart", "--json"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal("shop@fix-cart", result.GetProperty("name").GetString());
+        Assert.Equal("restart", result.GetProperty("action").GetString());
+        Assert.Equal("started", result.GetProperty("outcome").GetString());
+        Assert.Equal(43, result.GetProperty("pid").GetInt32());
+        Assert.Equal(_temp.PathTo("code", "shop", ".claude", "worktrees", "fix-cart", "Shop.Web.csproj"), started);
+        Assert.Equal([42], _killer.Killed);
+    }
+
+    [Fact]
+    public async Task A_taken_port_names_its_holder_and_newport()
+    {
+        RunShop();
+        _ports.Open.Add(new Listener(41, 7811, "127.0.0.1"));
+        WorktreeCopy("http://localhost:7811");   // the copy still has the main checkout's ports
+        string tree = _temp.PathTo("code", "shop", ".claude", "worktrees", "fix-cart");
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", tree));
+        Assert.Contains(
+            "Port 7811 is taken by shop (pid 41, dev). In a worktree, give this copy its own ports: 'orihosts newport' " +
+            "proposes free ones; put them in the copy's launchSettings.json or pick another profile with --launch-profile.",
+            _screen.ToString());
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", tree, "--json"));
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal("refused", result.GetProperty("outcome").GetString());
+        JsonElement port = result.GetProperty("port");
+        Assert.Equal(7811, port.GetProperty("port").GetInt32());
+        Assert.Equal(41, port.GetProperty("holderPid").GetInt32());
+        Assert.Equal("shop", port.GetProperty("holderName").GetString());
+        Assert.Equal("dev", port.GetProperty("holderKind").GetString());
+        Assert.Contains("'orihosts newport'", result.GetProperty("hint").GetString());
     }
 
     public void Dispose()

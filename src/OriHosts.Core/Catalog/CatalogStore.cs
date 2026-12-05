@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OriHosts.Config;
+using OriHosts.Discovery;
 using OriHosts.Io;
 
 namespace OriHosts.Catalog;
@@ -55,8 +56,27 @@ public sealed class CatalogStore
             files.Add(here);
         }
 
-        (IReadOnlyList<CatalogEntry>? entries, IReadOnlyList<RepoView>? repos) = RepoOverlay.Apply(scanned.Entries, files, roots);
+        (IReadOnlyList<CatalogEntry>? entries, IReadOnlyList<RepoView>? repos) =
+            RepoOverlay.Apply([.. scanned.Entries, .. WorktreeCopies(scanned.Entries)], files, roots);
         return scanned with { Entries = entries, Repos = repos };
+    }
+
+    /// <summary>
+    /// Inside a worktree, the copies of its repository's projects that the tree holds. The scan never enters a
+    /// worktree, so they are found here, in memory only: the cache stays the main checkouts'.
+    /// </summary>
+    private List<CatalogEntry> WorktreeCopies(IReadOnlyList<CatalogEntry> scanned)
+    {
+        if (_currentDirectory is null || !WorktreeLocation.TryParse(_currentDirectory, out string repo, out string tree, out _)) {
+            return [];
+        }
+
+        return scanned
+            .Where(e => e.Worktree is null && PathUtil.IsUnder(e.ProjectFile, repo))
+            .Select(e => WorktreeLocation.MapToTree(e.ProjectFile, repo, tree))
+            .Where(File.Exists)
+            .Select(ProjectReader.Read)
+            .ToList();
     }
 
     private CatalogSnapshot ScanAndSave(UserConfig config)

@@ -272,7 +272,14 @@ public static partial class ReadCommands
                 entry = running[0].Entry;
             }
             else {
-                running = await workspace.RunningAsync(wanted, all: true, cancellation: cancellation);
+                // The host of that very name, not its worktree copies, which have projects of their own.
+                running = workspace.SelectOneRunning(
+                    await workspace.RunningAsync(all: true, health: false, cancellation: cancellation),
+                    wanted);
+                if (running.Count > 0) {
+                    await workspace.Probe.CheckAsync(running, TimeSpan.FromMilliseconds(workspace.Config.Health.TimeoutMs), cancellation);
+                }
+
                 entry = running.FirstOrDefault(h => h.Entry is not null)?.Entry ?? workspace.FindEntries(wanted).FirstOrDefault();
             }
 

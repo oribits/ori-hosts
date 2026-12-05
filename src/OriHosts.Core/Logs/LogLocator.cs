@@ -29,13 +29,15 @@ public sealed class LogLocator
 
     public string CapturedErrorLog(string name) => Path.Combine(_logDirectory, RunStateStore.IdFor(name) + ".err.log");
 
-    /// <summary>The non-empty log files of a host, captured ones first.</summary>
+    /// <summary>
+    /// The non-empty log files of a host, captured ones first. The captured ones go by the host's own name, so a
+    /// worktree copy (shop@fix-cart) has its own, apart from the main checkout's.
+    /// </summary>
     public IReadOnlyList<LogFile> Find(string name, CatalogEntry? entry, RunningHost? host)
     {
         var files = new List<LogFile>();
-        string logName = entry?.Name ?? name;
-        Add(files, CapturedLog(logName), LogSource.Captured);
-        Add(files, CapturedErrorLog(logName), LogSource.CapturedErrors);
+        Add(files, CapturedLog(name), LogSource.Captured);
+        Add(files, CapturedErrorLog(name), LogSource.CapturedErrors);
 
         var folders = new List<string>();
         if (entry is not null) {
@@ -45,7 +47,9 @@ public sealed class LogLocator
         if (host?.Guard?.Path is { Length: > 0 } guarded) {
             folders.Add(Path.Combine(guarded, "App_Data", "logs"));
         }
-        else if (host is not null && host.Kind != HostKind.Dev && Path.GetDirectoryName(host.App) is { } appFolder) {
+        else if (host is not null &&
+            host.Kind is not (HostKind.Dev or HostKind.Worktree) &&
+            Path.GetDirectoryName(host.App) is { } appFolder) {
             folders.Add(Path.Combine(appFolder, "App_Data", "logs"));
         }
 

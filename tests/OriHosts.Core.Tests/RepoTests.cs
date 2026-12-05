@@ -286,6 +286,85 @@ public sealed class RepoOverlayTests : IDisposable
     }
 }
 
+/// <summary>Starting a worktree copy (&lt;repo&gt;\.claude\worktrees\&lt;tree&gt;) of a project at its repository's root.</summary>
+public sealed class WorktreeStartTests : IDisposable
+{
+    private readonly TempFolder _temp = new();
+    private readonly AppPaths _paths;
+    private readonly FakeProcessKiller _killer = new();
+
+    public WorktreeStartTests()
+    {
+        _paths = AppPaths.UnderHome(_temp.PathTo("home"));
+        _temp.CreateFolder(Path.Combine("code", "shop", ".git"));
+        _temp.WriteProject(Path.Combine("code", "shop"), "Shop.Web", "http://localhost:7401");
+        foreach (string tree in new[] { "fix-cart", "spike" }) {
+            _temp.Write(Path.Combine("code", "shop", ".claude", "worktrees", tree, ".git"), "gitdir: elsewhere");
+            _temp.WriteProject(Path.Combine("code", "shop", ".claude", "worktrees", tree), "Shop.Web", "http://localhost:7401");
+        }
+
+        UserConfigLoader.Save(new UserConfig { Roots = [_temp.PathTo("code")] }, _paths.UserConfigFile);
+    }
+
+    private string Tree(string tree) => _temp.PathTo("code", "shop", ".claude", "worktrees", tree);
+
+    private static HostLifecycle Lifecycle(HostWorkspace workspace) =>
+        new(workspace, new FakeDetachedSpawner(), new SelfCommand("orihosts", []));
+
+    private HostWorkspace Workspace() =>
+        new(_paths, new FakeProcessInspector(), new FakePortInspector(), new FakeCommandRunner(), _killer);
+
+    [Fact]
+    public void A_path_inside_a_worktree_is_named_after_its_tree()
+    {
+        using HostWorkspace workspace = Workspace();
+
+        LaunchPlan plan = Lifecycle(workspace).Prepare(Tree("fix-cart"), new StartOptions()).Plan!;
+
+        Assert.Equal("shop@fix-cart", plan.Name);
+        Assert.Equal("shop_fix-cart", plan.Id);
+        Assert.Equal(Path.Combine(_paths.LogDir, "shop_fix-cart.log"), plan.Log);
+        Assert.Equal(Path.Combine(Tree("fix-cart"), "Shop.Web.csproj"), plan.Project);
+    }
+
+    [Fact]
+    public void Two_trees_of_one_project_do_not_share_a_record()
+    {
+        using HostWorkspace workspace = Workspace();
+        HostLifecycle lifecycle = Lifecycle(workspace);
+
+        LaunchPlan main = lifecycle.Prepare("shop", new StartOptions()).Plan!;
+        LaunchPlan fixCart = lifecycle.Prepare(Tree("fix-cart"), new StartOptions()).Plan!;
+        LaunchPlan spike = lifecycle.Prepare(Tree("spike"), new StartOptions()).Plan!;
+
+        Assert.Equal(["shop", "shop_fix-cart", "shop_spike"], new[] { main.Id, fixCart.Id, spike.Id });
+        Assert.Equal(3, new[] { main.Log, fixCart.Log, spike.Log }.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
+    public void A_name_that_makes_the_same_record_as_a_running_host_is_refused()
+    {
+        // shop/fix-cart (a host of another repository file) and shop@fix-cart fold to the same file name.
+        new State.RunStateStore(_paths.StateDir).Save(new State.RunState {
+            Id = State.RunStateStore.IdFor("shop/fix-cart"),
+            Name = "shop/fix-cart",
+            WorkingDirectory = _temp.Root,
+            Log = "shop_fix-cart.log",
+            ErrorLog = "shop_fix-cart.err.log",
+            SupervisorPid = 77,
+        });
+        _killer.Running.Add(77);
+        using HostWorkspace workspace = Workspace();
+
+        HostRefusedException refused =
+            Assert.Throws<HostRefusedException>(() => Lifecycle(workspace).Prepare(Tree("fix-cart"), new StartOptions()));
+
+        Assert.Contains("shop@fix-cart would share its record and logs (shop_fix-cart) with shop/fix-cart", refused.Message);
+    }
+
+    public void Dispose() => _temp.Dispose();
+}
+
 public class GroupPlannerTests
 {
     private static readonly RepoConfig Config = RepoConfigLoader.Parse(
