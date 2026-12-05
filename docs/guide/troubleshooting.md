@@ -114,10 +114,11 @@ catalog name from `orihosts catalog`. `stop` and `down` take `--all` to act on e
 
 A build server may hold files in `bin` or `obj`. Run `orihosts tidy`, or `orihosts clean --shutdown-build-servers`.
 
-## The dashboard says the link is from an earlier run
+## The dashboard says the link was already used, or is from an earlier run
 
-Each run of `orihosts dashboard` makes a new link. Use the one it printed last. If the command is no longer running,
-start it again.
+Each run of `orihosts dashboard` makes a new link, and the link opens the dashboard once, in one browser. The
+browser that used it stays signed in until the command ends. For another browser, or after clearing cookies, run
+the command again and use the link it prints.
 
 ## The dashboard says it answers only as localhost
 

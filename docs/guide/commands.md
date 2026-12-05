@@ -548,7 +548,7 @@ orihosts serve [options]
 | `--port <port>` | The port to listen on (default: `dashboard.port` in the config, 7390). |
 | `--no-open` | Do not open the browser; print the link only. |
 
-Starts the local web dashboard and opens it in the browser with a link that works for this run only. It runs until
+Starts the local web dashboard and opens it in the browser with a link that works once, for this run only. It runs until
 Ctrl+C; hosts keep running after it ends. When the port is taken, it is refused with exit code `3`. See
 [Dashboard](dashboard.md).
 

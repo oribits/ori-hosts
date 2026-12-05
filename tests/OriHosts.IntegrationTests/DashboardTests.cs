@@ -111,6 +111,26 @@ public sealed class DashboardTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_entry_link_works_once_and_its_token_is_not_the_cookie()
+    {
+        string token = _server.EntryLink.Split("token=")[1];
+        Assert.DoesNotContain(token, _cookie);
+
+        // Found later in a history or a terminal, the link opens nothing.
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, $"/?token={token}", cookie: false));
+        Assert.Equal(HttpStatusCode.Unauthorized, status);
+        Assert.Contains("already used", body);
+
+        HttpRequestMessage forged = Request(HttpMethod.Get, "/api/state", cookie: false);
+        forged.Headers.Add("Cookie", _cookie.Split('=')[0] + "=" + token);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(forged)).Status);
+
+        // The browser that used it may open it again: it is signed in already.
+        Assert.Equal(HttpStatusCode.Redirect, (await SendAsync(Request(HttpMethod.Get, $"/?token={token}"))).Status);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/api/state"))).Status);
+    }
+
+    [Fact]
     public async Task Nothing_is_served_without_the_cookie_from_the_entry_link()
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(Request(HttpMethod.Get, "/", cookie: false))).Status);

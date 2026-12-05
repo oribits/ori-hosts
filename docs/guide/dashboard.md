@@ -77,9 +77,11 @@ The dashboard can start and stop processes, so it is built for the person who st
   `[::1]` with the dashboard's port. Anything else gets `400`. This stops a web page that points its own domain
   name at `127.0.0.1` from using the dashboard.
 - Each run makes a new random token (32 bytes) and puts it in the link it prints. Opening the link swaps the token
-  for a cookie and removes it from the address. The cookie is `HttpOnly`, so scripts cannot read it, and
-  `SameSite=Strict`, so other sites cannot send it. A request without the cookie gets `401`. A link from an earlier
-  run is refused. A page served from another port of this machine counts as the same site, so the browser does send
+  for a cookie and removes it from the address. The link works once, and the cookie holds a different secret, so a
+  link that stays in the browser's history, in the terminal or on a command line opens nothing afterwards. To open
+  the dashboard in a second browser, run the command again. The cookie is `HttpOnly`, so scripts cannot read it,
+  and `SameSite=Strict`, so other sites cannot send it. A request without the cookie gets `401`. A link from an
+  earlier run is refused. A page served from another port of this machine counts as the same site, so the browser does send
   the cookie with its requests; such a page still cannot read the answers, and cannot change anything because of
   the next rule.
 - Any request that changes something must be a `POST` from the dashboard's own page: its `Origin` must be the

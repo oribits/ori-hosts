@@ -221,8 +221,9 @@ Access is limited to you:
 
 - It listens on `127.0.0.1` only and refuses any request whose `Host` header is not `localhost`, `127.0.0.1` or
   `[::1]` on its own port.
-- The command prints a link with a random token, new on every run. Opening the link stores the token in a cookie
-  (HttpOnly, SameSite=Strict). Every request without that cookie gets 401.
+- The command prints a link with a random token, new on every run. The link works once: opening it sets a cookie
+  (HttpOnly, SameSite=Strict) that holds a different secret, so a link left in a history opens nothing. Every
+  request without that cookie gets 401.
 - A change must be a POST with the dashboard's own `Origin` and a custom header, which a page from another site
   cannot send.
 - The page loads no file from the internet. The tool has no telemetry and no update check.

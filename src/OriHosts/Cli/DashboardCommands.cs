@@ -37,7 +37,8 @@ public static class DashboardCommands
             }
 
             context.Console.MarkupLineInterpolated($"Dashboard: [link]{server.EntryLink}[/]");
-            context.Console.MarkupLine("[grey]This machine only. The link works for this run; Ctrl+C ends it. Hosts keep running.[/]");
+            context.Console.MarkupLine(
+                "[grey]This machine only. The link opens it once, in one browser; Ctrl+C ends it. Hosts keep running.[/]");
             if (!parse.GetValue(noOpen)) {
                 Process.Start(new ProcessStartInfo(server.EntryLink) { UseShellExecute = true })?.Dispose();
             }
