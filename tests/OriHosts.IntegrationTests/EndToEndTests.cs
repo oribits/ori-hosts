@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using OriHosts.Core.Tests;
 
 namespace OriHosts.IntegrationTests;
@@ -36,6 +37,13 @@ public sealed class EndToEndTests : IDisposable
 
     private (int ExitCode, string Output) Tool(params string[] args)
     {
+        (int exitCode, string output, string error) = ToolApart(args);
+        return (exitCode, output + error);
+    }
+
+    /// <summary>Runs the tool and keeps what it wrote to its standard output apart from its error stream.</summary>
+    private (int ExitCode, string Output, string Error) ToolApart(params string[] args)
+    {
         var start = new ProcessStartInfo(_tool) {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -55,7 +63,7 @@ public sealed class EndToEndTests : IDisposable
             throw new TimeoutException($"orihosts {string.Join(' ', args)} did not finish.");
         }
 
-        return (process.ExitCode, output.Result + error.Result);
+        return (process.ExitCode, output.Result, error.Result);
     }
 
     [Fact]
@@ -110,6 +118,30 @@ public sealed class EndToEndTests : IDisposable
         Assert.Equal(1, started.ExitCode);
         Assert.Contains("stopped after", started.Output);
         Assert.Contains("without starting", started.Output);
+    }
+
+    [Fact]
+    public void A_project_that_cannot_start_reports_one_json_document()
+    {
+        if (!OperatingSystem.IsWindows()) {
+            return;
+        }
+
+        _temp.Write(
+            Path.Combine("broken", "Properties", "launchSettings.json"),
+            """{ "profiles": { "run": { "commandName": "Project" } } }""");
+        string project = _temp.Write(Path.Combine("broken", "Broken.csproj"), "<Project>this is not a project</Project>");
+
+        (int ExitCode, string Output, string Error) started = ToolApart("start", project, "--timeout", "90", "--json");
+
+        // The standard output is the document alone; what a person would read went to the error stream.
+        Assert.Equal(1, started.ExitCode);
+        using JsonDocument document = JsonDocument.Parse(started.Output);
+        Assert.Equal(1, document.RootElement.GetProperty("exitCode").GetInt32());
+        JsonElement result = Assert.Single(document.RootElement.GetProperty("results").EnumerateArray());
+        Assert.True(result.GetProperty("outcome").GetString() is "build-failed" or "failed", started.Output);
+        Assert.NotEmpty(result.GetProperty("logTail").EnumerateArray());
+        Assert.Contains("without starting", started.Error);
     }
 
     public void Dispose() => _temp.Dispose();

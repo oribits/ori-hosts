@@ -8,6 +8,7 @@ using OriHosts.Lifecycle;
 using OriHosts.Logs;
 using OriHosts.Net;
 using OriHosts.Security;
+using OriHosts.Tools;
 using Spectre.Console;
 
 namespace OriHosts.Cli;
@@ -17,6 +18,7 @@ public static class LifecycleCommands
 {
     private static readonly Option<bool> DryRun = new("--dry-run") { Description = "Say what would happen and change nothing." };
     private static readonly Option<bool> Force = new("--force") { Description = "Also act on protected hosts." };
+    private static readonly Option<bool> Json = new("--json") { Description = "Write JSON for another program to read." };
 
     public static void AddTo(RootCommand root, CliContext context)
     {
@@ -51,57 +53,129 @@ public static class LifecycleCommands
         };
         var command = new Command("start", "Start a project hidden, with its output in a log, and wait until it answers.")
         {
-            name, profile, watch, noBuild, noWait, open, timeout, Force, DryRun,
+            name, profile, watch, noBuild, noWait, open, timeout, Force, DryRun, Json,
         };
-        command.SetAction((parse, cancellation) => context.RunAsync(() => StartAsync(
-            context,
-            parse.GetValue(name)!,
-            new StartOptions {
-                LaunchProfile = parse.GetValue(profile),
-                Watch = parse.GetValue(watch) ? true : null,
-                NoBuild = parse.GetValue(noBuild),
-                Open = parse.GetValue(open),
-                Force = parse.GetValue(Force),
-            },
-            parse.GetValue(noWait),
-            parse.GetValue(timeout),
-            parse.GetValue(DryRun),
-            cancellation)));
+        command.SetAction((parse, cancellation) => {
+            context.JsonMode = parse.GetValue(Json);
+            return context.RunAsync(async () => {
+                await StartAsync(
+                    context,
+                    parse.GetValue(name)!,
+                    new StartOptions {
+                        LaunchProfile = parse.GetValue(profile),
+                        Watch = parse.GetValue(watch) ? true : null,
+                        NoBuild = parse.GetValue(noBuild),
+                        Open = parse.GetValue(open),
+                        Force = parse.GetValue(Force),
+                    },
+                    parse.GetValue(noWait),
+                    parse.GetValue(timeout),
+                    parse.GetValue(DryRun),
+                    cancellation);
+                return Report(context);
+            });
+        });
         return command;
     }
 
-    internal static Task<int> StartAsync(
+    /// <summary>
+    /// Ends an action command: its exit code is the highest its results stand for (0 when there are none). In JSON
+    /// mode the one document goes to the standard output; in text mode each result was already said as it came.
+    /// </summary>
+    internal static int Report(CliContext context)
+    {
+        int exit = context.Results.Count == 0 ? ExitCodes.Ok : context.Results.Max(r => ActionOutcomes.ExitCodeOf(r.Outcome));
+        context.WriteDocument(exit);
+        return exit;
+    }
+
+    internal static Task<HostActionJson> StartAsync(
         CliContext context,
         string name,
         StartOptions options,
         bool noWait,
         int? timeout,
         bool dryRun,
-        CancellationToken cancellation) =>
-        StartAsync(context, context.Lifecycle.Prepare(name, options), options, noWait, timeout, dryRun, cancellation);
+        CancellationToken cancellation,
+        string action = "start") =>
+        StartAsync(context, name, () => context.Lifecycle.Prepare(name, options), options, noWait, timeout, dryRun, action, cancellation);
 
-    internal static async Task<int> StartAsync(
+    internal static Task<HostActionJson> StartAsync(
         CliContext context,
-        StartPreparation preparation,
+        CatalogEntry entry,
         StartOptions options,
         bool noWait,
         int? timeout,
         bool dryRun,
+        CancellationToken cancellation) =>
+        StartAsync(
+            context,
+            entry.Name,
+            () => context.Lifecycle.Prepare(entry, options),
+            options,
+            noWait,
+            timeout,
+            dryRun,
+            "start",
+            cancellation);
+
+    /// <summary>
+    /// Starts one host and says how it went: in text mode as it goes, and as a result kept for the report. A start the
+    /// lifecycle refuses (a taken port, a protected host) is a result too, so that the hosts after it can be reported.
+    /// </summary>
+    private static async Task<HostActionJson> StartAsync(
+        CliContext context,
+        string name,
+        Func<StartPreparation> prepare,
+        StartOptions options,
+        bool noWait,
+        int? timeout,
+        bool dryRun,
+        string action,
         CancellationToken cancellation)
     {
-        IAnsiConsole console = context.Console;
+        StartPreparation preparation;
+        try {
+            preparation = prepare();
+        }
+        catch (HostRefusedException e) {
+            context.Error(e.Message);
+            string refused = Redactor.Redact(e.Message).Value;
+            return context.Record(new HostActionJson(name, action, ActionOutcomes.Refused, dryRun, Message: refused));
+        }
+
+        IAnsiConsole console = context.Progress;
         if (preparation.Plan is not { } plan) {
             IReadOnlyList<RunningHost> running = preparation.AlreadyRunning;
-            context.Warn(
+            string message =
                 $"{running[0].Name} is already running (pid {string.Join(", ", running.Select(h => h.Pid))}) " +
-                $"at {string.Join(", ", running.Select(h => h.Url ?? string.Join(",", h.Ports)))}.");
-            return ExitCodes.Ok;
+                $"at {string.Join(", ", running.Select(h => h.Url ?? string.Join(",", h.Ports)))}.";
+            context.Warn(message);
+            return context.Record(new HostActionJson(
+                running[0].Name,
+                action,
+                ActionOutcomes.AlreadyRunning,
+                dryRun,
+                running[0].Pid,
+                running[0].Url,
+                [.. running.SelectMany(h => h.Urls).Distinct(StringComparer.OrdinalIgnoreCase)],
+                Render.StatusName(running[0].Status),
+                running[0].Health?.Code,
+                running[0].Profile,
+                Message: message));
         }
 
         string what = plan.Profile is null ? plan.Name : $"{plan.Name} ({plan.Profile})";
         if (dryRun) {
             console.MarkupLineInterpolated($"Would start {what}: [grey]{plan.Display}[/]");
-            return ExitCodes.Ok;
+            return context.Record(new HostActionJson(
+                plan.Name,
+                action,
+                ActionOutcomes.Started,
+                DryRun: true,
+                Profile: plan.Profile,
+                Log: plan.Log,
+                Message: Redactor.Redact($"Would start {what}: {plan.Display}").Value));
         }
 
         Launched launched = context.Lifecycle.Launch(preparation);
@@ -113,7 +187,13 @@ public static class LifecycleCommands
         }
 
         if (noWait) {
-            return ExitCodes.Ok;
+            return context.Record(new HostActionJson(
+                plan.Name,
+                action,
+                ActionOutcomes.Launched,
+                Profile: plan.Profile,
+                Log: plan.Log,
+                Message: $"Started {what}; not waiting for it to answer."));
         }
 
         int limit = timeout ?? context.Workspace.Config.Start.TimeoutSec;
@@ -124,38 +204,69 @@ public static class LifecycleCommands
             cancellation);
         console.WriteLine();
 
+        long elapsedMs = (long)result.Elapsed.TotalMilliseconds;
+        HostActionJson Outcome(string outcome, string message) => context.Record(new HostActionJson(
+            plan.Name,
+            action,
+            outcome,
+            Pid: result.Host?.Pid,
+            Url: result.Host?.Url,
+            Urls: result.Host?.Urls,
+            Status: result.Host is { } h ? Render.StatusName(h.Status) : null,
+            HealthCode: result.Host?.Health?.Code,
+            Profile: plan.Profile,
+            Log: plan.Log,
+            ElapsedMs: elapsedMs,
+            Message: message));
+
         switch (result.Outcome) {
             case StartupOutcome.Up:
                 RunningHost host = result.Host!;
-                console.MarkupLineInterpolated(
-                    $"[green]{plan.Name} is up at {host.Url} ({host.Health?.Code}) after {Render.Span(result.Elapsed)}.[/]");
+                string up = $"{plan.Name} is up at {host.Url} ({host.Health?.Code}) after {Render.Span(result.Elapsed)}.";
+                console.MarkupLineInterpolated($"[green]{up}[/]");
                 if (options.Open && UrlPorts.IsLoopback(host.Url)) {
                     // As localhost: a wildcard address such as http://*:5000 is nothing a browser can open.
                     Process.Start(new ProcessStartInfo(UrlPorts.ToLocalUri(host.Url)!.ToString()) { UseShellExecute = true })?.Dispose();
                 }
 
-                return ExitCodes.Ok;
+                return Outcome(ActionOutcomes.Started, up);
 
             case StartupOutcome.Running:
                 string elapsed = Render.Span(result.Elapsed);
-                console.MarkupLineInterpolated(
-                    $"[green]{plan.Name} is running (pid {result.Host!.Pid}) after {elapsed}.[/] It listens on no port.");
-                return ExitCodes.Ok;
+                string running = $"{plan.Name} is running (pid {result.Host!.Pid}) after {elapsed}.";
+                console.MarkupLineInterpolated($"[green]{running}[/] It listens on no port.");
+                return Outcome(ActionOutcomes.Started, running + " It listens on no port.");
 
             case StartupOutcome.Failed:
-                foreach (string line in LogTailer.Tail(plan.Log, 15)) {
-                    context.Output.WriteLine(Redactor.Redact(line).Value);
+                // The lines a person sees, and the build errors among the whole output, masked like every log shown.
+                IReadOnlyList<string> tail = [.. LogTailer.Tail(plan.Log, 15).Select(line => Redactor.Redact(line).Value)];
+                if (!context.JsonMode) {
+                    foreach (string line in tail) {
+                        context.Output.WriteLine(line);
+                    }
                 }
 
-                throw new CliException(
-                    $"{plan.Name} stopped after {Render.Span(result.Elapsed)} without starting. " +
-                    $"The whole output is in {plan.Log}.");
+                IReadOnlyList<BuildDiagnostic> errors =
+                    BuildDiagnostics.Errors(LogTailer.Tail(plan.Log, 2000).Select(line => Redactor.Redact(line).Value));
+                string failed = $"{plan.Name} stopped after {Render.Span(result.Elapsed)} without starting. " +
+                    $"The whole output is in {plan.Log}.";
+                context.Error(failed);
+                return context.Record(new HostActionJson(
+                    plan.Name,
+                    action,
+                    errors.Count > 0 ? ActionOutcomes.BuildFailed : ActionOutcomes.Failed,
+                    Profile: plan.Profile,
+                    Log: plan.Log,
+                    ElapsedMs: elapsedMs,
+                    Message: failed,
+                    Errors: errors.Count > 0 ? errors : null,
+                    LogTail: tail));
 
             default:
-                context.Warn(
-                    $"{plan.Name} is still {result.Phase} after {limit} s; it keeps going. " +
-                    $"'orihosts logs {plan.Name} --follow' shows its output.");
-                return ExitCodes.StillStarting;
+                string still = $"{plan.Name} is still {result.Phase} after {limit} s; it keeps going. " +
+                    $"'orihosts logs {plan.Name} --follow' shows its output.";
+                context.Warn(still);
+                return Outcome(ActionOutcomes.TimedOut, still);
         }
     }
 
@@ -168,51 +279,65 @@ public static class LifecycleCommands
         var now = new Option<bool>("--now") { Description = "End it at once, without asking it to finish first." };
         var command = new Command(
             "stop",
-            "Stop a running host, with the dotnet run or watch that started it.") { name, id, port, all, now, Force, DryRun };
+            "Stop a running host, with the dotnet run or watch that started it.") { name, id, port, all, now, Force, DryRun, Json };
         command.Aliases.Add("kill");
-        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
-            string? wanted = parse.GetValue(name);
-            int? pid = parse.GetValue(id);
-            int? onPort = parse.GetValue(port);
-            if (string.IsNullOrEmpty(wanted) && pid is null && onPort is null) {
-                throw new CliException("Say which host: a name, a pid, --id <pid> or --port <port>.", ExitCodes.Usage);
-            }
+        command.SetAction((parse, cancellation) => {
+            context.JsonMode = parse.GetValue(Json);
+            return context.RunAsync(async () => {
+                string? wanted = parse.GetValue(name);
+                int? pid = parse.GetValue(id);
+                int? onPort = parse.GetValue(port);
+                if (string.IsNullOrEmpty(wanted) && pid is null && onPort is null) {
+                    throw new CliException("Say which host: a name, a pid, --id <pid> or --port <port>.", ExitCodes.Usage);
+                }
 
-            if (pid is null && int.TryParse(wanted, NumberStyles.None, CultureInfo.InvariantCulture, out int typedPid)) {
-                pid = typedPid;
-                wanted = null;
-            }
+                if (pid is null && int.TryParse(wanted, NumberStyles.None, CultureInfo.InvariantCulture, out int typedPid)) {
+                    pid = typedPid;
+                    wanted = null;
+                }
 
-            // A pid or a port names one process exactly, wherever it runs from; a name stays within the roots unless --all.
-            bool everything = parse.GetValue(all);
-            IReadOnlyList<RunningHost> hosts = await context.Workspace.RunningAsync(
-                all: everything || pid is not null || onPort is not null,
-                health: false,
-                cancellation: cancellation);
-            IReadOnlyList<RunningHost> found = pid is not null ? [.. hosts.Where(h => h.Pid == pid)] :
-                onPort is not null ? [.. hosts.Where(h => h.Ports.Contains(onPort.Value))] :
-                context.Workspace.SelectRunning(hosts, wanted!);
-            if (found.Count == 0) {
-                context.Warn(
-                    $"No running host matches {(pid is not null ? $"pid {pid}" : onPort is not null ? $"port {onPort}" : $"'{wanted}'")}." +
-                    (pid is null && onPort is null && !everything ? " --all also looks beyond the roots." : ""));
-                return ExitCodes.Ok;
-            }
+                // A pid or a port names one process exactly, wherever it runs from; a name stays within the roots unless --all.
+                bool everything = parse.GetValue(all);
+                bool dryRun = parse.GetValue(DryRun);
+                IReadOnlyList<RunningHost> hosts = await context.Workspace.RunningAsync(
+                    all: everything || pid is not null || onPort is not null,
+                    health: false,
+                    cancellation: cancellation);
+                IReadOnlyList<RunningHost> found = pid is not null ? [.. hosts.Where(h => h.Pid == pid)] :
+                    onPort is not null ? [.. hosts.Where(h => h.Ports.Contains(onPort.Value))] :
+                    context.Workspace.SelectRunning(hosts, wanted!);
+                if (found.Count == 0) {
+                    string asked = pid is not null ? $"pid {pid}" : onPort is not null ? $"port {onPort}" : $"'{wanted}'";
+                    string message = $"No running host matches {asked}." +
+                        (pid is null && onPort is null && !everything ? " --all also looks beyond the roots." : "");
+                    context.Warn(message);
+                    context.Record(new HostActionJson(
+                        wanted ?? asked,
+                        "stop",
+                        ActionOutcomes.NotRunning,
+                        dryRun,
+                        pid,
+                        Message: message));
+                    return Report(context);
+                }
 
-            var names = found.Select(h => h.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            if (names.Count > 1 && !everything) {
-                throw new CliException(
-                    $"'{wanted}' matches several hosts: {string.Join(", ", names)}. " +
-                    "Be more specific, or add --all to stop them all.",
-                    ExitCodes.Usage);
-            }
+                var names = found.Select(h => h.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (names.Count > 1 && !everything) {
+                    throw new CliException(
+                        $"'{wanted}' matches several hosts: {string.Join(", ", names)}. " +
+                        "Be more specific, or add --all to stop them all.",
+                        ExitCodes.Usage);
+                }
 
-            return await StopHostsAsync(context, found, parse.GetValue(Force), parse.GetValue(now), parse.GetValue(DryRun), cancellation);
-        }));
+                await StopHostsAsync(context, found, parse.GetValue(Force), parse.GetValue(now), dryRun, cancellation);
+                return Report(context);
+            });
+        });
         return command;
     }
 
-    internal static async Task<int> StopHostsAsync(
+    /// <summary>Stops the hosts one by one, saying how each went and keeping a result for each for the report.</summary>
+    internal static async Task StopHostsAsync(
         CliContext context,
         IEnumerable<RunningHost> hosts,
         bool force,
@@ -220,29 +345,45 @@ public static class LifecycleCommands
         bool dryRun,
         CancellationToken cancellation)
     {
-        int exit = ExitCodes.Ok;
         foreach (RunningHost host in hosts) {
+            string outcome;
+            string message;
             if (host.Protected && !force) {
-                context.Warn($"{host.Name} (pid {host.Pid}) is protected: add --force to stop it anyway. {host.Guard!.Note}".TrimEnd());
-                exit = Math.Max(exit, ExitCodes.Refused);
-                continue;
-            }
-
-            string what = $"{host.Name} (pid {host.Pid}" +
-                $"{(host.Launcher.Pid is { } launcher ? $", started by {host.Launcher.Kind} {launcher}" : "")})";
-            if (dryRun) {
-                context.Console.MarkupLineInterpolated($"Would stop {what}.");
-            }
-            else if (await context.Lifecycle.StopAsync(host, now, cancellation)) {
-                context.Console.MarkupLineInterpolated($"[green]Stopped {what}.[/]");
+                message = $"{host.Name} (pid {host.Pid}) is protected: add --force to stop it anyway. {host.Guard!.Note}".TrimEnd();
+                context.Warn(message);
+                outcome = ActionOutcomes.Refused;
             }
             else {
-                context.Warn($"{what} is still running.");
-                exit = Math.Max(exit, ExitCodes.Failed);
+                string what = $"{host.Name} (pid {host.Pid}" +
+                    $"{(host.Launcher.Pid is { } launcher ? $", started by {host.Launcher.Kind} {launcher}" : "")})";
+                if (dryRun) {
+                    message = $"Would stop {what}.";
+                    context.Progress.MarkupLineInterpolated($"Would stop {what}.");
+                    outcome = ActionOutcomes.Stopped;
+                }
+                else if (await context.Lifecycle.StopAsync(host, now, cancellation)) {
+                    message = $"Stopped {what}.";
+                    context.Progress.MarkupLineInterpolated($"[green]Stopped {what}.[/]");
+                    outcome = ActionOutcomes.Stopped;
+                }
+                else {
+                    message = $"{what} is still running.";
+                    context.Warn(message);
+                    outcome = ActionOutcomes.StillRunning;
+                }
             }
-        }
 
-        return exit;
+            context.Record(new HostActionJson(
+                host.Name,
+                "stop",
+                outcome,
+                dryRun,
+                host.Pid,
+                host.Url,
+                host.Urls,
+                Profile: host.Profile,
+                Message: message));
+        }
     }
 
     private static Command Restart(CliContext context)
@@ -252,61 +393,82 @@ public static class LifecycleCommands
         var open = new Option<bool>("--open") { Description = "Open it in the browser when it answers." };
         var command = new Command(
             "restart",
-            "Stop a host and start it again with the same profile (and watch, if it had it).") { name, noBuild, open, Force, DryRun };
-        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
-            string wanted = parse.GetValue(name)!;
-            bool force = parse.GetValue(Force);
-            bool dryRun = parse.GetValue(DryRun);
-            var options = new StartOptions { NoBuild = parse.GetValue(noBuild), Open = parse.GetValue(open), Force = force };
-            IReadOnlyList<RunningHost> found = await context.Workspace.RunningAsync(wanted, health: false, cancellation: cancellation);
-            if (found.Count > 1) {
-                throw new CliException(
-                    $"'{wanted}' matches several hosts: {string.Join(", ", found.Select(h => h.Name))}. Be more specific.",
-                    ExitCodes.Usage);
-            }
-
-            if (found.Count == 0) {
-                context.Console.MarkupLineInterpolated($"{wanted} is not running; starting it.");
-                return await StartAsync(context, wanted, options, noWait: false, timeout: null, dryRun, cancellation);
-            }
-
-            RunningHost host = found[0];
-            string target;
-            if (host.Protected) {
-                if (!force) {
-                    throw new HostRefusedException(
-                        $"{host.Name} is protected: add --force to restart it anyway. {host.Guard!.Note}".TrimEnd());
+            "Stop a host and start it again with the same profile (and watch, if it had it).") { name, noBuild, open, Force, DryRun, Json };
+        command.SetAction((parse, cancellation) => {
+            context.JsonMode = parse.GetValue(Json);
+            return context.RunAsync(async () => {
+                string wanted = parse.GetValue(name)!;
+                bool force = parse.GetValue(Force);
+                bool dryRun = parse.GetValue(DryRun);
+                var options = new StartOptions { NoBuild = parse.GetValue(noBuild), Open = parse.GetValue(open), Force = force };
+                IReadOnlyList<RunningHost> found = await context.Workspace.RunningAsync(wanted, health: false, cancellation: cancellation);
+                if (found.Count > 1) {
+                    throw new CliException(
+                        $"'{wanted}' matches several hosts: {string.Join(", ", found.Select(h => h.Name))}. Be more specific.",
+                        ExitCodes.Usage);
                 }
 
-                target = host.Name;
-            }
-            else if (host.Kind != HostKind.Dev || host.Entry is null) {
-                throw new CliException(
-                    $"{host.Name} is a {Render.KindName(host.Kind)} host: " +
-                    "it was not started from a catalog project, so its recipe is unknown. " +
-                    "Stop it and start it the way it was started.");
-            }
-            else {
-                // By name when the catalog knows it; by path when it was started from outside the roots.
-                CatalogEntry entry = host.Entry;
-                target = context.Workspace.Entries.Any(e => string.Equals(e.Name, entry.Name, StringComparison.OrdinalIgnoreCase)) ?
-                    entry.Name :
-                    entry.ProjectFile;
-                options = options with { LaunchProfile = host.Profile, Watch = host.Launcher.Kind == Launcher.DotnetWatch };
-            }
+                if (found.Count == 0) {
+                    context.Progress.MarkupLineInterpolated($"{wanted} is not running; starting it.");
+                    await StartAsync(context, wanted, options, noWait: false, timeout: null, dryRun, cancellation, "restart");
+                    return Report(context);
+                }
 
-            if (dryRun) {
-                context.Console.MarkupLineInterpolated($"Would restart {host.Name} (pid {host.Pid}).");
-                return ExitCodes.Ok;
-            }
+                RunningHost host = found[0];
+                string target;
+                if (host.Protected) {
+                    if (!force) {
+                        string refused = $"{host.Name} is protected: add --force to restart it anyway. {host.Guard!.Note}".TrimEnd();
+                        context.Error(refused);
+                        context.Record(new HostActionJson(
+                            host.Name,
+                            "restart",
+                            ActionOutcomes.Refused,
+                            dryRun,
+                            host.Pid,
+                            Message: refused));
+                        return Report(context);
+                    }
 
-            if (!await context.Lifecycle.StopAsync(host, cancellation: cancellation)) {
-                throw new CliException($"{host.Name} (pid {host.Pid}) is still running.");
-            }
+                    target = host.Name;
+                }
+                else if (host.Kind != HostKind.Dev || host.Entry is null) {
+                    throw new CliException(
+                        $"{host.Name} is a {Render.KindName(host.Kind)} host: " +
+                        "it was not started from a catalog project, so its recipe is unknown. " +
+                        "Stop it and start it the way it was started.");
+                }
+                else {
+                    // By name when the catalog knows it; by path when it was started from outside the roots.
+                    CatalogEntry entry = host.Entry;
+                    target = context.Workspace.Entries.Any(e => string.Equals(e.Name, entry.Name, StringComparison.OrdinalIgnoreCase)) ?
+                        entry.Name :
+                        entry.ProjectFile;
+                    options = options with { LaunchProfile = host.Profile, Watch = host.Launcher.Kind == Launcher.DotnetWatch };
+                }
 
-            context.Console.MarkupLineInterpolated($"Stopped {host.Name} (pid {host.Pid}).");
-            return await StartAsync(context, target, options, noWait: false, timeout: null, dryRun: false, cancellation);
-        }));
+                if (dryRun) {
+                    context.Progress.MarkupLineInterpolated($"Would restart {host.Name} (pid {host.Pid}).");
+                    context.Record(new HostActionJson(
+                        host.Name,
+                        "restart",
+                        ActionOutcomes.Started,
+                        DryRun: true,
+                        Pid: host.Pid,
+                        Profile: host.Profile,
+                        Message: $"Would restart {host.Name} (pid {host.Pid})."));
+                    return Report(context);
+                }
+
+                if (!await context.Lifecycle.StopAsync(host, cancellation: cancellation)) {
+                    throw new CliException($"{host.Name} (pid {host.Pid}) is still running.");
+                }
+
+                context.Progress.MarkupLineInterpolated($"Stopped {host.Name} (pid {host.Pid}).");
+                await StartAsync(context, target, options, noWait: false, timeout: null, dryRun: false, cancellation, "restart");
+                return Report(context);
+            });
+        });
         return command;
     }
 
@@ -347,7 +509,8 @@ public static class LifecycleCommands
                 }
             }
 
-            return await StopHostsAsync(context, targets, force, parse.GetValue(now), dryRun, cancellation);
+            await StopHostsAsync(context, targets, force, parse.GetValue(now), dryRun, cancellation);
+            return Report(context);
         }));
         return command;
     }

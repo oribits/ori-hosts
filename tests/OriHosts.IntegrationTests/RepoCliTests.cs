@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OriHosts.Cli;
 using OriHosts.Config;
 using OriHosts.Core.Tests;
@@ -14,6 +15,7 @@ public sealed class RepoCliTests : IDisposable
     private readonly FakePortInspector _ports = new();
     private readonly FakeProcessKiller _killer = new();
     private readonly FakeCommandRunner _runner = new();
+    private readonly FakeDetachedSpawner _spawner = new();
     private readonly StringWriter _screen = new();
     private readonly StringWriter _output = new();
     private readonly AppPaths _paths;
@@ -60,7 +62,16 @@ public sealed class RepoCliTests : IDisposable
                 EnvironmentVariable = name => name == "SHOP_TOKEN" ? "made-up-token" : null,
             },
             console,
-            _output);
+            _output,
+            _spawner);
+    }
+
+    /// <summary>The results of the one JSON document the standard output holds.</summary>
+    private List<JsonElement> Results(out int exitCode)
+    {
+        using JsonDocument document = JsonDocument.Parse(_output.ToString());
+        exitCode = document.RootElement.GetProperty("exitCode").GetInt32();
+        return [.. document.RootElement.GetProperty("results").EnumerateArray().Select(r => r.Clone())];
     }
 
     private void Run(string project, int pid)
@@ -144,6 +155,53 @@ public sealed class RepoCliTests : IDisposable
         _runner.AttachedExitCode = 1;
         Assert.Equal(ExitCodes.Failed, await RunAsync("build"));
         Assert.Single(_runner.Calls);
+    }
+
+    [Fact]
+    public async Task Up_as_json_marks_what_was_skipped()
+    {
+        // The api's supervisor ends at once with no app: it failed, so the web that needs it is not tried.
+        Assert.Equal(ExitCodes.Failed, await RunAsync("up", "--json"));
+
+        List<JsonElement> results = Results(out int exitCode);
+        Assert.Equal(1, exitCode);
+        Assert.Equal(["shop/api", "shop/web"], results.Select(r => r.GetProperty("name").GetString()));
+        Assert.Equal(["failed", "skipped"], results.Select(r => r.GetProperty("outcome").GetString()));
+        Assert.Equal("Not started, because api is not up.", results[1].GetProperty("message").GetString());
+        Assert.Contains("Not started, because api is not up: web.", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Build_as_json_parses_errors()
+    {
+        const string Error =
+            @"D:\x\shop\src\Shop.Web\Program.cs(7,5): error CS0103: The name 'Cart' does not exist in the current context " +
+            @"[D:\x\shop\src\Shop.Web\Shop.Web.csproj]";
+        string output = string.Join(
+            '\n',
+            @"  Shop.Api -> D:\x\shop\src\Shop.Api\bin\Debug\net10.0\Shop.Api.dll",
+            Error,
+            "",
+            "Build FAILED.",
+            "",
+            Error,   // the summary repeats it
+            "    0 Warning(s)",
+            "    1 Error(s)");
+        _runner.Answer = call => call.Contains("Shop.Web.csproj", StringComparison.Ordinal) ?
+            new CommandResult(1, output, "") :
+            new CommandResult(0, "Build succeeded.", "");
+
+        Assert.Equal(ExitCodes.Failed, await RunAsync("build", "--json"));
+
+        List<JsonElement> results = Results(out int exitCode);
+        Assert.Equal(1, exitCode);
+        Assert.Equal(["built", "failed"], results.Select(r => r.GetProperty("outcome").GetString()));
+        Assert.All(results, r => Assert.Equal("build", r.GetProperty("action").GetString()));
+        JsonElement error = Assert.Single(results[1].GetProperty("errors").EnumerateArray());
+        Assert.Equal(@"D:\x\shop\src\Shop.Web\Program.cs", error.GetProperty("file").GetString());
+        Assert.Equal(7, error.GetProperty("line").GetInt32());
+        Assert.Equal("CS0103", error.GetProperty("code").GetString());
+        Assert.Equal(@"D:\x\shop\src\Shop.Web\Shop.Web.csproj", error.GetProperty("project").GetString());
     }
 
     [Theory]

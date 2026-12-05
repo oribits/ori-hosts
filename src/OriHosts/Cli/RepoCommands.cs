@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Diagnostics;
 using System.Globalization;
 using OriHosts.Catalog;
 using OriHosts.Config;
@@ -8,6 +9,7 @@ using OriHosts.Init;
 using OriHosts.Io;
 using OriHosts.Lifecycle;
 using OriHosts.Security;
+using OriHosts.Tools;
 using Spectre.Console;
 
 namespace OriHosts.Cli;
@@ -17,6 +19,7 @@ public static class RepoCommands
 {
     private static readonly Option<bool> DryRun = new("--dry-run") { Description = "Say what would happen and change nothing." };
     private static readonly Option<bool> Force = new("--force") { Description = "Also act on protected hosts." };
+    private static readonly Option<bool> Json = new("--json") { Description = "Write JSON for another program to read." };
 
     public static void AddTo(RootCommand root, CliContext context)
     {
@@ -88,57 +91,69 @@ public static class RepoCommands
         };
         var command = new Command("up", "Start this repository's hosts in dependency order, waiting for each to be healthy.")
         {
-            targets, profile, watch, noBuild, noWait, open, timeout, Force, DryRun,
+            targets, profile, watch, noBuild, noWait, open, timeout, Force, DryRun, Json,
         };
-        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
-            string[] wanted = parse.GetValue(targets) ?? [];
-            var options = new StartOptions {
-                LaunchProfile = parse.GetValue(profile),
-                Watch = parse.GetValue(watch) ? true : null,
-                NoBuild = parse.GetValue(noBuild),
-                Open = parse.GetValue(open),
-                Force = parse.GetValue(Force),
-            };
-            bool dryRun = parse.GetValue(DryRun);
-            if (RepoFor(context, wanted, "start") is not { } repo) {
-                return await LifecycleCommands.StartAsync(
-                    context,
-                    wanted[0],
-                    options,
-                    parse.GetValue(noWait),
-                    parse.GetValue(timeout),
-                    dryRun,
-                    cancellation);
-            }
+        command.SetAction((parse, cancellation) => {
+            context.JsonMode = parse.GetValue(Json);
+            return context.RunAsync(async () => {
+                string[] wanted = parse.GetValue(targets) ?? [];
+                var options = new StartOptions {
+                    LaunchProfile = parse.GetValue(profile),
+                    Watch = parse.GetValue(watch) ? true : null,
+                    NoBuild = parse.GetValue(noBuild),
+                    Open = parse.GetValue(open),
+                    Force = parse.GetValue(Force),
+                };
+                bool dryRun = parse.GetValue(DryRun);
+                if (RepoFor(context, wanted, "start") is not { } repo) {
+                    await LifecycleCommands.StartAsync(
+                        context,
+                        wanted[0],
+                        options,
+                        parse.GetValue(noWait),
+                        parse.GetValue(timeout),
+                        dryRun,
+                        cancellation);
+                    return LifecycleCommands.Report(context);
+                }
 
-            IReadOnlyList<string> keys = GroupPlanner.Up(repo.Config!, wanted);
-            if (options.LaunchProfile is not null && keys.Count > 1) {
-                throw new CliException(
-                    "--launch-profile is for one host; set \"profile\" in orihosts.json for each of several.",
-                    ExitCodes.Usage);
-            }
+                IReadOnlyList<string> keys = GroupPlanner.Up(repo.Config!, wanted);
+                if (options.LaunchProfile is not null && keys.Count > 1) {
+                    throw new CliException(
+                        "--launch-profile is for one host; set \"profile\" in orihosts.json for each of several.",
+                        ExitCodes.Usage);
+                }
 
-            List<CatalogEntry> entries = EntriesOf(context, repo, keys);
-            for (int i = 0; i < entries.Count; i++) {
-                int code = await LifecycleCommands.StartAsync(
-                    context,
-                    context.Lifecycle.Prepare(entries[i], options),
-                    options,
-                    parse.GetValue(noWait),
-                    parse.GetValue(timeout),
-                    dryRun,
-                    cancellation);
-                if (code != ExitCodes.Ok) {
+                List<CatalogEntry> entries = EntriesOf(context, repo, keys);
+                for (int i = 0; i < entries.Count; i++) {
+                    HostActionJson result = await LifecycleCommands.StartAsync(
+                        context,
+                        entries[i],
+                        options,
+                        parse.GetValue(noWait),
+                        parse.GetValue(timeout),
+                        dryRun,
+                        cancellation);
+                    if (ActionOutcomes.ExitCodeOf(result.Outcome) == ExitCodes.Ok) {
+                        continue;
+                    }
+
+                    // What depends on it would not start well, or at all: the rest are left, and said so.
                     if (i + 1 < entries.Count) {
                         context.Warn($"Not started, because {keys[i]} is not up: {string.Join(", ", keys.Skip(i + 1))}.");
                     }
 
-                    return code;
-                }
-            }
+                    foreach (CatalogEntry skipped in entries.Skip(i + 1)) {
+                        string message = $"Not started, because {keys[i]} is not up.";
+                        context.Record(new HostActionJson(skipped.Name, "start", ActionOutcomes.Skipped, dryRun, Message: message));
+                    }
 
-            return ExitCodes.Ok;
-        }));
+                    break;
+                }
+
+                return LifecycleCommands.Report(context);
+            });
+        });
         return command;
     }
 
@@ -151,57 +166,62 @@ public static class RepoCommands
         var all = new Option<bool>("--all") { Description = "With one name: stop every host it matches." };
         var command = new Command(
             "down",
-            "Stop this repository's hosts, each before what it depends on.") { targets, now, all, Force, DryRun };
-        command.SetAction((parse, cancellation) => context.RunAsync(async () => {
-            string[] wanted = parse.GetValue(targets) ?? [];
-            HostWorkspace workspace = context.Workspace;
-            bool force = parse.GetValue(Force);
-            bool dryRun = parse.GetValue(DryRun);
-            bool everything = parse.GetValue(all);
-            if (RepoFor(context, wanted, "stop") is not { } repo) {
-                string name = wanted[0];
-                IReadOnlyList<RunningHost> running =
-                    await workspace.RunningAsync(all: everything, health: false, cancellation: cancellation);
-                IReadOnlyList<RunningHost> found = int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) ?
-                    [.. running.Where(h => h.Pid == pid)] :
-                    workspace.SelectRunning(running, name);
-                if (found.Count == 0) {
-                    context.Warn($"No running host matches '{name}'.");
-                    return ExitCodes.Ok;
+            "Stop this repository's hosts, each before what it depends on.") { targets, now, all, Force, DryRun, Json };
+        command.SetAction((parse, cancellation) => {
+            context.JsonMode = parse.GetValue(Json);
+            return context.RunAsync(async () => {
+                string[] wanted = parse.GetValue(targets) ?? [];
+                HostWorkspace workspace = context.Workspace;
+                bool force = parse.GetValue(Force);
+                bool dryRun = parse.GetValue(DryRun);
+                bool everything = parse.GetValue(all);
+                if (RepoFor(context, wanted, "stop") is not { } repo) {
+                    string name = wanted[0];
+                    IReadOnlyList<RunningHost> running =
+                        await workspace.RunningAsync(all: everything, health: false, cancellation: cancellation);
+                    IReadOnlyList<RunningHost> found = int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) ?
+                        [.. running.Where(h => h.Pid == pid)] :
+                        workspace.SelectRunning(running, name);
+                    if (found.Count == 0) {
+                        string message = $"No running host matches '{name}'.";
+                        context.Warn(message);
+                        context.Record(new HostActionJson(name, "stop", ActionOutcomes.NotRunning, dryRun, Message: message));
+                        return LifecycleCommands.Report(context);
+                    }
+
+                    var names = found.Select(h => h.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (names.Count > 1 && !everything) {
+                        throw new CliException(
+                            $"'{name}' matches several hosts: {string.Join(", ", names)}. " +
+                            "Be more specific, or add --all to stop them all.",
+                            ExitCodes.Usage);
+                    }
+
+                    await LifecycleCommands.StopHostsAsync(context, found, force, parse.GetValue(now), dryRun, cancellation);
+                    return LifecycleCommands.Report(context);
                 }
 
-                var names = found.Select(h => h.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                if (names.Count > 1 && !everything) {
-                    throw new CliException(
-                        $"'{name}' matches several hosts: {string.Join(", ", names)}. " +
-                        "Be more specific, or add --all to stop them all.",
-                        ExitCodes.Usage);
+                IReadOnlyList<string> keys = GroupPlanner.Down(repo.Config!, wanted);
+                IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(health: false, cancellation: cancellation);
+                foreach (CatalogEntry entry in EntriesOf(context, repo, keys)) {
+                    var mine = hosts
+                        .Where(h => h.Kind is HostKind.Dev or HostKind.Protected &&
+                            h.Entry is not null &&
+                            PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
+                        .ToList();
+                    if (mine.Count == 0) {
+                        string message = $"{entry.Settings!.Key} is not running.";
+                        context.Progress.MarkupLineInterpolated($"[grey]{message}[/]");
+                        context.Record(new HostActionJson(entry.Name, "stop", ActionOutcomes.NotRunning, dryRun, Message: message));
+                        continue;
+                    }
+
+                    await LifecycleCommands.StopHostsAsync(context, mine, force, parse.GetValue(now), dryRun, cancellation);
                 }
 
-                return await LifecycleCommands.StopHostsAsync(context, found, force, parse.GetValue(now), dryRun, cancellation);
-            }
-
-            IReadOnlyList<string> keys = GroupPlanner.Down(repo.Config!, wanted);
-            IReadOnlyList<RunningHost> hosts = await workspace.RunningAsync(health: false, cancellation: cancellation);
-            int exit = ExitCodes.Ok;
-            foreach (CatalogEntry entry in EntriesOf(context, repo, keys)) {
-                var mine = hosts
-                    .Where(h => h.Kind is HostKind.Dev or HostKind.Protected &&
-                        h.Entry is not null &&
-                        PathUtil.SamePath(h.Entry.ProjectFile, entry.ProjectFile))
-                    .ToList();
-                if (mine.Count == 0) {
-                    context.Console.MarkupLineInterpolated($"[grey]{entry.Settings!.Key} is not running.[/]");
-                    continue;
-                }
-
-                exit = Math.Max(
-                    exit,
-                    await LifecycleCommands.StopHostsAsync(context, mine, force, parse.GetValue(now), dryRun, cancellation));
-            }
-
-            return exit;
-        }));
+                return LifecycleCommands.Report(context);
+            });
+        });
         return command;
     }
 
@@ -214,34 +234,77 @@ public static class RepoCommands
             Description = "The build configuration (default: the project's own, usually Debug).",
         };
         configuration.Aliases.Add("-c");
-        var command = new Command("build", "Build the projects behind hosts with 'dotnet build'.") { targets, configuration, DryRun };
-        command.SetAction((parse, _) => context.RunAsync(() => {
-            string[] wanted = parse.GetValue(targets) ?? [];
-            List<CatalogEntry> entries = RepoFor(context, wanted, "build") is { } repo ?
-                EntriesOf(context, repo, GroupPlanner.Up(repo.Config!, wanted)) :
-                [context.Workspace.ResolveEntry(wanted[0])];
-            string dotnet = DotnetLocator.Find();
-            foreach (CatalogEntry entry in entries) {
-                List<string> arguments = ["build", entry.ProjectFile, "-nologo"];
-                if (parse.GetValue(configuration) is { Length: > 0 } chosen) {
-                    arguments.AddRange(["-c", chosen]);
-                }
+        var command = new Command("build", "Build the projects behind hosts with 'dotnet build'.") { targets, configuration, DryRun, Json };
+        command.SetAction((parse, _) => {
+            context.JsonMode = parse.GetValue(Json);
+            return context.RunAsync(() => Task.FromResult(BuildAll(
+                context,
+                parse.GetValue(targets) ?? [],
+                parse.GetValue(configuration),
+                parse.GetValue(DryRun))));
+        });
+        return command;
+    }
 
-                if (parse.GetValue(DryRun)) {
-                    context.Console.MarkupLineInterpolated($"Would run: [grey]dotnet {string.Join(' ', arguments)}[/]");
-                    continue;
-                }
+    /// <summary>
+    /// Builds each project in turn and stops at the first that fails. A person watches the build run in this console;
+    /// in JSON mode its output is captured instead, and the errors in it are reported.
+    /// </summary>
+    private static int BuildAll(CliContext context, string[] wanted, string? configuration, bool dryRun)
+    {
+        List<CatalogEntry> entries = RepoFor(context, wanted, "build") is { } repo ?
+            EntriesOf(context, repo, GroupPlanner.Up(repo.Config!, wanted)) :
+            [context.Workspace.ResolveEntry(wanted[0])];
+        string dotnet = DotnetLocator.Find();
+        foreach (CatalogEntry entry in entries) {
+            List<string> arguments = ["build", entry.ProjectFile, "-nologo"];
+            if (configuration is { Length: > 0 } chosen) {
+                arguments.AddRange(["-c", chosen]);
+            }
 
-                context.Console.MarkupLineInterpolated($"[bold]Building {entry.Name}[/]");
+            if (dryRun) {
+                string command = $"dotnet {string.Join(' ', arguments)}";
+                context.Progress.MarkupLineInterpolated($"Would run: [grey]{command}[/]");
+                string would = $"Would run: {command}";
+                context.Record(new HostActionJson(entry.Name, "build", ActionOutcomes.Built, DryRun: true, Message: would));
+                continue;
+            }
+
+            context.Progress.MarkupLineInterpolated($"[bold]Building {entry.Name}[/]");
+            if (!context.JsonMode) {
                 int code = context.Workspace.Runner.RunAttached(dotnet, arguments, entry.ProjectDir);
                 if (code != 0) {
                     throw new CliException($"{entry.Name} did not build (dotnet build ended with {code}).");
                 }
+
+                context.Record(new HostActionJson(entry.Name, "build", ActionOutcomes.Built));
+                continue;
             }
 
-            return Task.FromResult(ExitCodes.Ok);
-        }));
-        return command;
+            // The same limit as the dashboard's build.
+            var clock = Stopwatch.StartNew();
+            CommandResult result = context.Workspace.Runner.Run(dotnet, arguments, entry.ProjectDir, TimeSpan.FromMinutes(10));
+            long elapsedMs = clock.ElapsedMilliseconds;
+            if (result.Succeeded) {
+                context.Record(new HostActionJson(entry.Name, "build", ActionOutcomes.Built, ElapsedMs: elapsedMs));
+                continue;
+            }
+
+            IReadOnlyList<BuildDiagnostic> errors = BuildDiagnostics.Errors(
+                (result.Output + "\n" + result.Error).Split('\n').Select(line => Redactor.Redact(line).Value));
+            string message = $"{entry.Name} did not build (dotnet build ended with {result.ExitCode}).";
+            context.Error(message);
+            context.Record(new HostActionJson(
+                entry.Name,
+                "build",
+                ActionOutcomes.Failed,
+                ElapsedMs: elapsedMs,
+                Message: message,
+                Errors: errors.Count > 0 ? errors : null));
+            break;
+        }
+
+        return LifecycleCommands.Report(context);
     }
 
     private static Command Init(CliContext context)

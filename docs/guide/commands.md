@@ -63,10 +63,73 @@ not have to be in the catalog.
 
 ### JSON output
 
-`list`, `info`, `catalog`, `scan`, `port`, `newport` and `doctor` take `--json`. The JSON goes to standard output
-with camel-case property names. Command lines in it are already masked (see
-[How it works](how-it-works.md#masking-secrets)). Warnings and errors go to standard error, so standard output
-holds the JSON and nothing else.
+`list`, `info`, `catalog`, `scan`, `port`, `newport` and `doctor` take `--json`, and so do the commands that change
+what runs: `start`, `stop`, `restart`, `up`, `down` and `build`. The JSON goes to standard output with camel-case
+property names. Command lines in it are already masked (see [How it works](how-it-works.md#masking-secrets)).
+Warnings and errors go to standard error, so standard output holds the JSON and nothing else.
+
+With `--json`, `start`, `stop`, `restart`, `up`, `down` and `build` write one document when they end, and what they
+would otherwise print as they go ("Starting…", the phases) goes to standard error:
+
+```json
+{
+  "exitCode": 1,
+  "results": [
+    {
+      "name": "shop/api",
+      "action": "start",
+      "outcome": "build-failed",
+      "dryRun": false,
+      "profile": "https",
+      "log": "C:\\Users\\you\\AppData\\Local\\orihosts\\logs\\shop_api.log",
+      "elapsedMs": 6120,
+      "message": "shop/api stopped after 6s without starting. The whole output is in …",
+      "errors": [
+        {
+          "file": "D:\\x\\shop\\src\\Shop.Api\\Program.cs",
+          "line": 12,
+          "column": 5,
+          "severity": "error",
+          "code": "CS1002",
+          "message": "; expected",
+          "project": "D:\\x\\shop\\src\\Shop.Api\\Shop.Api.csproj"
+        }
+      ],
+      "logTail": [ "…the last 15 lines of its output, masked…" ]
+    },
+    { "name": "shop/web", "action": "start", "outcome": "skipped", "dryRun": false, "message": "Not started, because api is not up." }
+  ]
+}
+```
+
+- `exitCode` is the command's exit code: the highest that any result stands for.
+- `results` holds one entry per host, in the order they were acted on. Besides `name`, `action` (`start`,
+  `restart`, `stop` or `build`), `outcome` and `dryRun`, an entry has what is known of `pid`, `url`, `urls`,
+  `status`, `healthCode`, `profile`, `log`, `elapsedMs` and `message`. A start that failed adds `errors` (the build
+  errors found in its log: `file`, `line`, `column`, `severity`, `code`, `message`, `project`) and `logTail`; a
+  `build` that failed adds `errors`.
+- `error` is there only when the command ended on a failure of its own, such as a name that matches nothing or a
+  broken config: `kind` is `not-found`, `usage`, `config`, `refused`, `failed` or `interrupted`, and `message` says
+  what happened. The results gathered before it are still listed.
+
+| Outcome | Action | Exit code |
+|---|---|---|
+| `started` | start, restart | `0` |
+| `already-running` | start, restart | `0` |
+| `launched` | start, restart: with `--no-wait`, started without waiting for it | `0` |
+| `skipped` | start: `up` did not try it, because a host before it did not come up | `0` |
+| `stopped` | stop | `0` |
+| `not-running` | stop: nothing to stop | `0` |
+| `built` | build | `0` |
+| `failed` | start, restart, build | `1` |
+| `build-failed` | start, restart: it ended without starting, and its log holds build errors | `1` |
+| `still-running` | stop: it was still running afterwards | `1` |
+| `refused` | start, restart, stop: a protected host without `--force`, a port already taken, a guard said no | `3` |
+| `timed-out` | start, restart: still starting when the wait ended; it keeps going | `4` |
+
+With `--dry-run` the results carry `"dryRun": true` and the outcome the command would aim for, and nothing is done.
+A command line that cannot be read is reported before any command runs, as plain text on standard error with exit
+code `2`, and standard output stays empty.
 
 ### Exit codes
 
@@ -276,6 +339,7 @@ orihosts start <name> [options]
 | `--timeout <timeout>` | Seconds to wait for it to answer (default: `start.timeoutSec` in the config). |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
+| `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
 What it runs:
 
@@ -303,7 +367,7 @@ answers an HTTP request with any status code. A host that listens on no port and
 | Outcome | Exit code |
 |---|---|
 | Up, or running | `0` |
-| It ended before it started. The last 15 lines of its output are printed, masked. | `1` |
+| It ended before it started. The last 15 lines of its output are printed, masked. With `--json` they are in `logTail`, and the build errors among its output in `errors`. | `1` |
 | Still starting when the timeout (240 seconds by default) ran out. It keeps going. | `4` |
 
 ### stop
@@ -322,6 +386,7 @@ orihosts kill [<name>] [options]
 | `--now` | End it at once, without asking it to finish first. |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
+| `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
 Give a name, a pid, `--id` or `--port`; with none of them the exit code is `2`. When the name matches hosts with
 different names, the command stops with exit code `2` unless you add `--all`. When nothing matches, it warns and
@@ -345,6 +410,7 @@ orihosts restart <name> [options]
 | `--open` | Open it in the browser when it answers. |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
+| `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
 Stops the host and starts it again with the launch profile it was running with, under `dotnet watch` if it was. A
 host that is not running is started. Only a host of kind `dev`, or a protected host with `--force`, can be
@@ -392,10 +458,12 @@ orihosts up [<host|group>...] [options]
 | `--timeout <timeout>` | Seconds to wait for each host (default: `start.timeoutSec` in the config). |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
+| `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
 Starts the named hosts and groups, or every host, each after the hosts it depends on. A dependency is started even
 when you did not name it. Each host is started as [`start`](#start) does, and the next starts only once it is up.
-When one does not come up, `up` stops there, names the hosts it did not start, and returns that host's exit code.
+When one does not come up, or is refused, `up` stops there, names the hosts it did not start, and returns that
+host's exit code. With `--json` those hosts are listed with the outcome `skipped`.
 Hosts already running are left as they are.
 
 With one word that is not a host or group in the file, `up` is the same as `start` for that name. Outside a
@@ -415,6 +483,7 @@ orihosts down [<host|group>...] [options]
 | `--all` | With one name: stop every host it matches. |
 | `--force` | Also act on protected hosts. |
 | `--dry-run` | Say what would happen and change nothing. |
+| `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
 Stops the named hosts and groups, or every host, each before the hosts it depends on. Unlike `up`, it stops only
 what you named. A host that is not running is reported and skipped. With one word that is not a host or group in
@@ -431,9 +500,11 @@ orihosts build [<host|group>...] [options]
 | `<host\|group>` | Hosts or groups from this repository's `orihosts.json` (default: every host), or one project by any name. |
 | `-c`, `--configuration <configuration>` | The build configuration (default: the project's own, usually Debug). |
 | `--dry-run` | Say what would happen and change nothing. |
+| `--json` | Write JSON for another program to read. See [JSON output](#json-output). |
 
 Runs `dotnet build <project> -nologo` for each host, dependencies first, in the terminal. It stops at the first
-build that fails, with exit code `1`.
+build that fails, with exit code `1`. With `--json` the build's output is captured instead of shown (each build may
+take up to 10 minutes), and a failed build's result lists the errors it found in it.
 
 ### init
 

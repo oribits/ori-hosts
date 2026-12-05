@@ -2,6 +2,7 @@ using System.Reflection;
 using OriHosts.Config;
 using OriHosts.Launch;
 using OriHosts.Lifecycle;
+using OriHosts.Security;
 using Spectre.Console;
 
 namespace OriHosts.Cli;
@@ -83,6 +84,35 @@ public sealed class CliContext : IDisposable
     /// </summary>
     public string? LastFailureKind { get; private set; }
 
+    /// <summary>
+    /// What an action command has done so far, host by host, for its JSON document; a failure that ends the command
+    /// early reports these too.
+    /// </summary>
+    public List<HostActionJson> Results { get; } = [];
+
+    private bool _documentWritten;
+
+    /// <summary>Keeps a result for the command's report, and gives it back.</summary>
+    public HostActionJson Record(HostActionJson result)
+    {
+        Results.Add(result);
+        return result;
+    }
+
+    /// <summary>
+    /// In JSON mode, writes the action document to <see cref="Output"/>: the results so far, and the failure that ended
+    /// the command, if one did. Only the first call writes, so the standard output never holds two documents.
+    /// </summary>
+    public void WriteDocument(int exitCode, ActionErrorJson? error = null)
+    {
+        if (!JsonMode || _documentWritten) {
+            return;
+        }
+
+        _documentWritten = true;
+        JsonOutput.Write(Output, new ActionReportJson(exitCode, [.. Results], error));
+    }
+
     /// <summary>The names to offer on Tab; nothing rather than an error when the config cannot be read.</summary>
     public IEnumerable<string> NamesForCompletion()
     {
@@ -138,7 +168,8 @@ public sealed class CliContext : IDisposable
 
     /// <summary>
     /// Reports a failure a person can act on and gives its exit code. The kind (not-found, usage, config, refused,
-    /// failed, interrupted) is kept for a command's JSON document; an interruption is a warning, not an error.
+    /// failed, interrupted) is kept for a command's JSON document, which says it too; an interruption is a warning,
+    /// not an error.
     /// </summary>
     private int Fail(string message, int code, string kind)
     {
@@ -150,6 +181,7 @@ public sealed class CliContext : IDisposable
             Error(message);
         }
 
+        WriteDocument(code, new ActionErrorJson(kind, Redactor.Redact(message).Value));
         return code;
     }
 

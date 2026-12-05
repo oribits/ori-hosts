@@ -71,6 +71,38 @@ public sealed class FakeProcessKiller : IProcessKiller
     }
 }
 
+/// <summary>Starts nothing: says what a real start would leave behind (an app, a log) and returns a made-up pid.</summary>
+public sealed class FakeDetachedSpawner : Launch.IDetachedSpawner
+{
+    public int Pid { get; set; } = 90;
+
+    /// <summary>What the start does, if anything: add the app's process, write the log.</summary>
+    public Action? OnSpawn { get; set; }
+
+    public int Spawn(string file, IReadOnlyList<string> arguments, string workingDirectory, bool userEnvironment)
+    {
+        OnSpawn?.Invoke();
+        return Pid;
+    }
+}
+
+/// <summary>Answers every host with the same code, without a request.</summary>
+public sealed class FakeHealthProbe : Health.IHealthProbe
+{
+    public int Code { get; set; } = 200;
+
+    public Task CheckAsync(IReadOnlyList<RunningHost> hosts, TimeSpan timeout, CancellationToken cancellation = default)
+    {
+        foreach (RunningHost host in hosts) {
+            host.Status = Code < 500 ? HostStatus.Up : HostStatus.Error;
+            host.Health = new HealthResult(Code, 5, null);
+            host.Url ??= host.Urls.FirstOrDefault();
+        }
+
+        return Task.CompletedTask;
+    }
+}
+
 public static class Make
 {
     public static CatalogEntry Entry(string name, string projectDir, params int[] ports) => new() {

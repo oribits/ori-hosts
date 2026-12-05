@@ -1,6 +1,8 @@
+using System.Text.Json;
 using OriHosts.Cli;
 using OriHosts.Config;
 using OriHosts.Core.Tests;
+using OriHosts.Health;
 using OriHosts.Platform;
 using OriHosts.State;
 using Spectre.Console;
@@ -14,10 +16,12 @@ public sealed class CliTests : IDisposable
     private readonly FakeProcessInspector _processes = new();
     private readonly FakePortInspector _ports = new();
     private readonly FakeProcessKiller _killer = new();
+    private readonly FakeDetachedSpawner _spawner = new();
     private readonly StringWriter _screen = new();
     private readonly StringWriter _output = new();
     private readonly AppPaths _paths;
     private readonly string _shopApp;
+    private IHealthProbe? _probe;
 
     public CliTests()
     {
@@ -46,9 +50,33 @@ public sealed class CliTests : IDisposable
         console.Profile.Width = 500;
         return await CliApp.RunAsync(
             args,
-            () => new HostWorkspace(_paths, _processes, _ports, new FakeCommandRunner(), _killer),
+            () => _probe is null ?
+                new HostWorkspace(_paths, _processes, _ports, new FakeCommandRunner(), _killer) :
+                new HostWorkspace(_paths, _processes, _ports, new FakeCommandRunner(), _killer) { Probe = _probe },
             console,
-            _output);
+            _output,
+            _spawner);
+    }
+
+    /// <summary>The whole standard output read as one JSON document: anything else there fails the parse.</summary>
+    private JsonElement Document()
+    {
+        using JsonDocument document = JsonDocument.Parse(_output.ToString());
+        return document.RootElement.Clone();
+    }
+
+    private static JsonElement OnlyResult(JsonElement document) => Assert.Single(document.GetProperty("results").EnumerateArray());
+
+    /// <summary>A start that comes up: the supervisor runs, the app appears on its port and answers 200.</summary>
+    private void StartsAndAnswers()
+    {
+        _probe = new FakeHealthProbe();
+        _spawner.OnSpawn = () => {
+            _processes.Add(41, _shopApp, "Shop.Web.exe", started: DateTime.Now);
+            _ports.Open.Add(new Listener(41, 7811, "127.0.0.1"));
+            _killer.Running.Add(41);
+            _killer.Running.Add(_spawner.Pid);
+        };
     }
 
     private void RunShop(int pid = 41, string commandLine = "Shop.Web.exe")
@@ -300,6 +328,121 @@ public sealed class CliTests : IDisposable
         Assert.Equal(ExitCodes.Usage, await RunAsync("list"));
         Assert.Contains("error:", _screen.ToString());
         Assert.Contains("rots", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task Start_as_json_writes_one_document_and_nothing_else()
+    {
+        StartsAndAnswers();
+
+        Assert.Equal(ExitCodes.Ok, await RunAsync("start", "shop", "--json"));
+
+        JsonElement document = Document();
+        Assert.Equal(0, document.GetProperty("exitCode").GetInt32());
+        Assert.False(document.TryGetProperty("error", out _));
+        JsonElement result = OnlyResult(document);
+        Assert.Equal("shop", result.GetProperty("name").GetString());
+        Assert.Equal("start", result.GetProperty("action").GetString());
+        Assert.Equal("started", result.GetProperty("outcome").GetString());
+        Assert.False(result.GetProperty("dryRun").GetBoolean());
+        Assert.Equal(41, result.GetProperty("pid").GetInt32());
+        Assert.Equal(200, result.GetProperty("healthCode").GetInt32());
+        Assert.Equal("profile1", result.GetProperty("profile").GetString());
+        Assert.EndsWith(".log", result.GetProperty("log").GetString());
+
+        // What a person would read went to the error stream, which in these tests is the screen.
+        Assert.Contains("Starting shop (profile1)", _screen.ToString());
+        Assert.Contains("shop is up at", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_failed_start_as_json_lists_the_build_errors()
+    {
+        string log = Path.Combine(_paths.LogDir, RunStateStore.IdFor("shop") + ".log");
+        string[] lines = [
+            "Building...",
+            @"D:\x\shop\Program.cs(3,14): error CS1002: ; expected [D:\x\shop\Shop.Web.csproj]",
+            "",
+            "The build failed. Fix the build errors and run again.",
+        ];
+        _spawner.OnSpawn = () => File.WriteAllLines(log, lines);   // and the supervisor is gone before any app appears
+
+        Assert.Equal(ExitCodes.Failed, await RunAsync("start", "shop", "--json"));
+
+        JsonElement document = Document();
+        Assert.Equal(1, document.GetProperty("exitCode").GetInt32());
+        JsonElement result = OnlyResult(document);
+        Assert.Equal("build-failed", result.GetProperty("outcome").GetString());
+        Assert.Equal(log, result.GetProperty("log").GetString());
+        JsonElement error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.Equal(@"D:\x\shop\Program.cs", error.GetProperty("file").GetString());
+        Assert.Equal(3, error.GetProperty("line").GetInt32());
+        Assert.Equal(14, error.GetProperty("column").GetInt32());
+        Assert.Equal("CS1002", error.GetProperty("code").GetString());
+        Assert.Equal("; expected", error.GetProperty("message").GetString());
+        Assert.Equal(
+            "The build failed. Fix the build errors and run again.",
+            result.GetProperty("logTail").EnumerateArray().Last().GetString());
+        Assert.Contains("without starting", _screen.ToString());
+    }
+
+    [Fact]
+    public async Task A_refused_port_as_json_says_refused()
+    {
+        _processes.Add(60, @"C:\Tools\squatter.exe");
+        _ports.Open.Add(new Listener(60, 7811, "127.0.0.1"));
+
+        Assert.Equal(ExitCodes.Refused, await RunAsync("start", "shop", "--json"));
+
+        JsonElement document = Document();
+        Assert.Equal(3, document.GetProperty("exitCode").GetInt32());
+        JsonElement result = OnlyResult(document);
+        Assert.Equal("refused", result.GetProperty("outcome").GetString());
+        Assert.Contains("Port 7811 is taken by pid 60 (squatter)", result.GetProperty("message").GetString());
+        Assert.False(Directory.Exists(_paths.StateDir));
+    }
+
+    [Fact]
+    public async Task Stop_as_json_of_nothing_is_not_running()
+    {
+        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop", "--json"));
+
+        JsonElement result = OnlyResult(Document());
+        Assert.Equal("stop", result.GetProperty("action").GetString());
+        Assert.Equal("not-running", result.GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task An_unknown_name_as_json_is_an_error_document()
+    {
+        Assert.Equal(ExitCodes.Failed, await RunAsync("start", "nowhere", "--json"));
+
+        JsonElement document = Document();
+        Assert.Equal(1, document.GetProperty("exitCode").GetInt32());
+        Assert.Empty(document.GetProperty("results").EnumerateArray());
+        Assert.Equal("not-found", document.GetProperty("error").GetProperty("kind").GetString());
+        Assert.Contains("nowhere", document.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task A_dry_run_as_json_says_what_would_be_done_and_does_nothing()
+    {
+        RunShop();
+        Assert.Equal(ExitCodes.Ok, await RunAsync("stop", "shop", "--dry-run", "--json"));
+        JsonElement stop = OnlyResult(Document());
+        Assert.Equal("stopped", stop.GetProperty("outcome").GetString());
+        Assert.True(stop.GetProperty("dryRun").GetBoolean());
+        Assert.Equal(41, stop.GetProperty("pid").GetInt32());
+        Assert.Empty(_killer.Killed);
+
+        _processes.Processes.Clear();
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Ok, await RunAsync("start", "shop", "--dry-run", "--json"));
+        JsonElement start = OnlyResult(Document());
+        Assert.Equal("started", start.GetProperty("outcome").GetString());
+        Assert.True(start.GetProperty("dryRun").GetBoolean());
+        Assert.StartsWith("Would start shop (profile1)", start.GetProperty("message").GetString());
+        Assert.False(Directory.Exists(_paths.StateDir));
     }
 
     public void Dispose()

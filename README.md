@@ -187,6 +187,8 @@ projects, such as which host depends on which: it prints those as notes and leav
 
 `start`, `stop`, `restart`, `up`, `down`, `build`, `killall`, `tidy`, `clean`, `init` and `ef` take `--dry-run`: they print what they would do and do nothing.
 
+`start`, `stop`, `restart`, `up`, `down` and `build` also take `--json`: standard output then holds one document with each host's outcome (`started`, `build-failed`, `skipped`, `stopped`, `built`, …), its address, log and, for a failed start or build, the build errors with file and line. What they print as they go moves to standard error.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Done. |

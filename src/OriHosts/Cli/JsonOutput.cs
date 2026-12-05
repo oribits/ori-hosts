@@ -4,6 +4,7 @@ using OriHosts.Catalog;
 using OriHosts.Discovery;
 using OriHosts.Doctor;
 using OriHosts.Ports;
+using OriHosts.Tools;
 
 namespace OriHosts.Cli;
 
@@ -66,6 +67,69 @@ public sealed record PortClaimJson(string Name, IReadOnlyList<string> Profiles);
 
 public sealed record PortJson(int Port, bool Free, IReadOnlyList<PortHolderJson> Holders, IReadOnlyList<PortClaimJson> Claims);
 
+/// <summary>
+/// What an action command (start, stop, restart, up, down, build) did: one result per host, and the failure that
+/// ended it early, if one did. The exit code is the process's own.
+/// </summary>
+public sealed record ActionReportJson(int ExitCode, IReadOnlyList<HostActionJson> Results, ActionErrorJson? Error);
+
+/// <summary>A failure that ended the command: not-found, usage, config, refused, failed or interrupted.</summary>
+public sealed record ActionErrorJson(string Kind, string Message);
+
+/// <summary>
+/// What happened to one host. Outcomes: start and restart give started, already-running, refused, failed,
+/// build-failed, timed-out, launched (--no-wait) or skipped (up, after an earlier host failed); stop gives stopped,
+/// not-running, refused or still-running; build gives built or failed. A dry run gives the outcome it would aim for.
+/// Every text field is already redacted.
+/// </summary>
+public sealed record HostActionJson(
+    string Name,
+    string Action,
+    string Outcome,
+    bool DryRun = false,
+    int? Pid = null,
+    string? Url = null,
+    IReadOnlyList<string>? Urls = null,
+    string? Status = null,
+    int? HealthCode = null,
+    string? Profile = null,
+    string? Log = null,
+    long? ElapsedMs = null,
+    string? Message = null,
+    IReadOnlyList<BuildDiagnostic>? Errors = null,
+    IReadOnlyList<string>? LogTail = null,
+    PortConflictJson? Port = null,
+    string? Hint = null);
+
+/// <summary>The port a start was refused for, and what holds it.</summary>
+public sealed record PortConflictJson(int Port, int HolderPid, string? HolderName, string? HolderKind);
+
+/// <summary>The outcomes a <see cref="HostActionJson"/> can have, and the exit code each stands for.</summary>
+public static class ActionOutcomes
+{
+    public const string Started = "started";
+    public const string AlreadyRunning = "already-running";
+    public const string Refused = "refused";
+    public const string Failed = "failed";
+    public const string BuildFailed = "build-failed";
+    public const string Unhealthy = "unhealthy";
+    public const string TimedOut = "timed-out";
+    public const string Launched = "launched";
+    public const string Skipped = "skipped";
+    public const string Stopped = "stopped";
+    public const string NotRunning = "not-running";
+    public const string StillRunning = "still-running";
+    public const string Built = "built";
+
+    /// <summary>The exit code of a command that ended with this outcome: what it is when it is the only result.</summary>
+    public static int ExitCodeOf(string outcome) => outcome switch {
+        Refused => ExitCodes.Refused,
+        Failed or BuildFailed or Unhealthy or StillRunning => ExitCodes.Failed,
+        TimedOut => ExitCodes.StillStarting,
+        _ => ExitCodes.Ok,
+    };
+}
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -76,6 +140,7 @@ public sealed record PortJson(int Port, bool Free, IReadOnlyList<PortHolderJson>
 [JsonSerializable(typeof(IReadOnlyList<PortBlock>))]
 [JsonSerializable(typeof(PortJson))]
 [JsonSerializable(typeof(IReadOnlyList<Finding>))]
+[JsonSerializable(typeof(ActionReportJson))]
 internal sealed partial class OutputJsonContext : JsonSerializerContext;
 
 public static class JsonOutput
@@ -91,4 +156,7 @@ public static class JsonOutput
 
     public static void Write(TextWriter writer, PortJson port) =>
         writer.WriteLine(JsonSerializer.Serialize(port, OutputJsonContext.Default.PortJson));
+
+    public static void Write(TextWriter writer, ActionReportJson report) =>
+        writer.WriteLine(JsonSerializer.Serialize(report, OutputJsonContext.Default.ActionReportJson));
 }
