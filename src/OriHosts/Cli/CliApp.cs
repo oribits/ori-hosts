@@ -16,7 +16,10 @@ public static class CliApp
     /// </summary>
     private static readonly TimeSpan Interruption = TimeSpan.FromSeconds(10);
 
-    /// <summary>The exit codes System.CommandLine gives when a command did not end within that time: Ctrl+C, SIGTERM.</summary>
+    /// <summary>
+    /// The exit codes System.CommandLine gives when a command did not end within that time: Ctrl+C, SIGTERM. Only with
+    /// the command still at work (<see cref="CliContext.StillRunning"/>): a command may end with one of them itself.
+    /// </summary>
     private static readonly int[] ForcedEnds = [130, 143];
 
     /// <summary>
@@ -70,9 +73,10 @@ public static class CliApp
             return ExitCodes.Usage;
         }
 
-        if (!supervisor && ForcedEnds.Contains(code)) {
+        if (!supervisor && ForcedEnds.Contains(code) && context.StillRunning) {
             // Ctrl+C, and the command did not end within the time it has: it goes with the process. A command in JSON
-            // mode still leaves its one document, unless it wrote it already.
+            // mode still leaves its one document, unless it wrote it already. A command that ended with 130 or 143 of
+            // its own (a tool's exit code passed on) is no interruption.
             return context.Interrupted();
         }
 

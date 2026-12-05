@@ -108,14 +108,17 @@ public sealed class CommandRunner : ICommandRunner
         }
     }
 
-    /// <summary>Ends a command and everything it started; one that has ended already is left as it is.</summary>
+    /// <summary>
+    /// Ends a command and everything it started; one that has ended already is left as it is. Runs in a cancellation
+    /// callback too, so it never throws: what cannot be ended (a process of the tree that refuses, or is ending) is left.
+    /// </summary>
     private static void End(Process process)
     {
         try {
             process.Kill(entireProcessTree: true);
         }
-        catch (Exception e) when (e is InvalidOperationException or Win32Exception) {
-            // It ended by itself in the meantime, or it is ending.
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception or AggregateException or NotSupportedException) {
+            // It ended by itself in the meantime, or it is ending; or a process under it could not be ended.
         }
     }
 }

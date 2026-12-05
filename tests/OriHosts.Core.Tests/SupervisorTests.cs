@@ -58,6 +58,60 @@ public sealed class SupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task Without_watch_a_record_that_could_not_be_written_is_written_once_it_can_be_while_the_host_runs()
+    {
+        if (!OperatingSystem.IsWindows()) {
+            return;
+        }
+
+        // A made-up host without watch that says it started and runs for about six seconds.
+        string states = _temp.CreateFolder("state");
+        string record = _temp.Write(Path.Combine("state", "shop.json"), "{}");
+        string log = _temp.PathTo("logs", "shop.log");
+        var plan = new LaunchPlan {
+            Id = "shop",
+            Name = "shop",
+            File = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Arguments = ["/c", "echo Shop.Web started.& ping -n 7 127.0.0.1 >nul"],
+            WorkingDirectory = _temp.Root,
+            Log = log,
+            ErrorLog = _temp.PathTo("logs", "shop.err.log"),
+            StateDirectory = states,
+            Watch = false,
+            GraceSeconds = 0,
+        };
+
+        // A reader holds the record when the supervisor saves the host's pid and its pipe.
+        Task<int> run;
+        using (new FileStream(record, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            run = Task.Run(() => new Supervisor(plan).RunAsync());
+            DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!(File.Exists(log) && Read(log).Contains("Shop.Web started", StringComparison.Ordinal)) && DateTime.UtcNow < deadline) {
+                await Task.Delay(50);
+            }
+
+            await Task.Delay(500);
+            Assert.Equal("{}", Read(record));
+        }
+
+        // Once the reader lets go, the next second writes the whole record, while the host still runs.
+        RunState? written = null;
+        DateTime until = DateTime.UtcNow.AddSeconds(3);
+        while (written is not { ChildPid: > 0 } && DateTime.UtcNow < until) {
+            await Task.Delay(100);
+            written = new RunStateStore(states).Get("shop");
+        }
+
+        Assert.False(run.IsCompleted);
+        Assert.NotNull(written);
+        Assert.True(written.ChildPid > 0);
+        Assert.Equal(Supervisor.PipeNameFor("shop", written.SupervisorPid), written.Pipe);
+        Assert.False(written.Exited);
+
+        Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(60)));
+    }
+
+    [Fact]
     public void A_log_that_cannot_be_opened_again_after_it_was_moved_aside_is_tried_again_with_the_next_line()
     {
         string log = _temp.PathTo("logs", "shop.log");

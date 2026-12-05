@@ -119,6 +119,17 @@ public static class WatchOutput
         return built || line.Contains(": error ", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// True for a line where watch says it loads the projects again (after a project file changed, or a file was added
+    /// or deleted): it writes nothing more until "Loaded 1 project(s) in 25.7s.", however long a restore takes.
+    /// </summary>
+    public static bool IsLoadingProjects(string line) =>
+        Message(line) is { } message && message.StartsWith("Loading projects", StringComparison.Ordinal);
+
+    /// <summary>True for the line where watch says it has loaded the projects again.</summary>
+    public static bool HasLoadedProjects(string line) =>
+        Message(line) is { } message && message.StartsWith("Loaded ", StringComparison.Ordinal);
+
     /// <summary>True for a line <c>dotnet watch</c> wrote itself.</summary>
     public static bool IsWatchLine(string line) => Message(line) is not null;
 
@@ -229,7 +240,9 @@ public static class WatchPhase
 /// A change hot reload takes in ends with a line of watch's that says how it went. Should that line be one this does
 /// not know (an SDK that words it otherwise), the phase would stay at building for ever, and every wait with it: so a
 /// building phase that began with a file change, while the app was not stopped (no restart, no exit), is taken as
-/// running once watch has said nothing for <see cref="QuietTime"/>, and <see cref="Assumed"/> says so.
+/// running once watch has said nothing for <see cref="QuietTime"/>, and <see cref="Assumed"/> says so. Work that is
+/// visibly going on holds that off: a line of MSBuild's counts as watch saying something (the app's own lines do not),
+/// and while watch loads the projects again (between "Loading projects" and "Loaded") it is never taken as quiet.
 /// </para>
 /// Not thread-safe: one caller at a time.
 /// </summary>
@@ -245,8 +258,12 @@ public sealed class WatchPhaseTracker
 
     private readonly RebuildDetector _rebuilds = new();
 
-    // When watch last wrote a line during a change it applies to the running app; null at any other time.
+    // When watch (or MSBuild) last wrote a line during a change it applies to the running app; null at any other time.
     private DateTimeOffset? _quietSince;
+
+    // During such a change, watch said it loads the projects and has not yet said it loaded them: a project file was
+    // saved, and a restore may take long with nothing written (measured: 25.7 s, the old app answering throughout).
+    private bool _loading;
 
     public string Phase { get; private set; } = WatchPhase.Building;
 
@@ -281,6 +298,11 @@ public sealed class WatchPhaseTracker
             // ends it. A restart or an exit takes the app away, and the build that follows may well be quiet for long.
             bool applying = phase == WatchPhase.Building && (WatchOutput.IsFileChange(line) || _quietSince is not null);
             _quietSince = applying && !WatchOutput.IsRestart(line) ? now : null;
+            _loading = _quietSince is not null &&
+                (WatchOutput.IsLoadingProjects(line) || (_loading && !WatchOutput.HasLoadedProjects(line)));
+        }
+        else if (_quietSince is not null && WatchOutput.BeginsBuild(line)) {
+            _quietSince = now;   // a build at work, not the app
         }
 
         bool assumed = Assumed && said is null && !rebuild;
@@ -296,11 +318,12 @@ public sealed class WatchPhaseTracker
 
     /// <summary>
     /// Takes a change applied to the running app as done when watch has said nothing of it for
-    /// <see cref="QuietTime"/> up to <paramref name="now"/>. True when that changed the phase.
+    /// <see cref="QuietTime"/> up to <paramref name="now"/>, and is not loading the projects. True when that changed
+    /// the phase.
     /// </summary>
     public bool Settle(DateTimeOffset now)
     {
-        if (_quietSince is not { } since || Phase != WatchPhase.Building || now - since < QuietTime) {
+        if (_quietSince is not { } since || _loading || Phase != WatchPhase.Building || now - since < QuietTime) {
             return false;
         }
 

@@ -727,6 +727,23 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task A_command_that_ends_with_130_of_its_own_is_not_taken_for_one_still_at_work()
+    {
+        using var context = new CliContext(() => throw new InvalidOperationException("Not run."), _consoles.Console(), _output);
+        bool during = false;
+
+        // A tool's exit code passed on, the one Ctrl+C gives.
+        int code = await context.RunAsync(() => {
+            during = context.StillRunning;
+            return Task.FromResult(130);
+        });
+
+        Assert.Equal(130, code);
+        Assert.True(during);
+        Assert.False(context.StillRunning);
+    }
+
+    [Fact]
     public async Task Since_on_a_log_without_times_warns()
     {
         ShopLog("info: written by an older orihosts", "info: no times here");

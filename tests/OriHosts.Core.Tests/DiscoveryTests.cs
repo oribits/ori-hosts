@@ -482,20 +482,50 @@ public class DiscoveryTests
     }
 
     [Fact]
-    public void A_helper_process_the_app_starts_is_neither_the_app_nor_a_host_of_its_own()
+    public void A_helper_process_the_app_starts_is_a_host_of_its_own_that_does_not_carry_the_run()
+    {
+        Shop();
+        StartedShop(WatchPhase.Building, lastBuildFailed: true);
+
+        // The app (202) starts a .NET helper of another project (203), which listens too; the helper's pid is lower,
+        // so that an order by pid alone would take it first.
+        string helperExe = @"C:\Code\Acme\shop\src\Shop.Helper\bin\Debug\net11.0\Shop.Helper.exe";
+        Process(203, helperExe, parent: 202, startedAfterMinutes: 2, ports: [7885]);
+        Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 201, startedAfterMinutes: 1, ports: [7462]);
+
+        IReadOnlyList<RunningHost> hosts = Discover();
+
+        RunningHost app = Assert.Single(hosts, h => h.Run is not null);
+        Assert.Equal(("shop", 202, 200, false), (app.Name, app.Pid, app.SupervisorPid, app.Pending));
+        Assert.Equal([7462], app.Ports);
+
+        // The helper is described as a process this tool did not start: by its own file name, without the run's
+        // record, name, phase or failed build.
+        RunningHost helper = Assert.Single(hosts, h => h.Pid == 203);
+        Assert.Equal(("Shop.Helper", HostKind.Published, false), (helper.Name, helper.Kind, helper.Pending));
+        Assert.Equal([7885], helper.Ports);
+        Assert.Equal((null, null, null, false), (helper.Run, helper.SupervisorPid, helper.WatchPhase, helper.LastBuildFailed));
+
+        // With its project in the catalog, by the catalog.
+        Project("helper", @"C:\Code\Acme\shop", @"C:\Code\Acme\shop\src\Shop.Helper", "Shop.Helper", "http://localhost:7885");
+        helper = Assert.Single(Discover(), h => h.Pid == 203);
+        Assert.Equal(("helper", HostKind.Dev, "http://localhost:7885"), (helper.Name, helper.Kind, helper.Url));
+        Assert.Null(helper.Run);
+    }
+
+    [Fact]
+    public void The_port_of_a_helper_process_under_a_run_finds_the_helper()
     {
         Shop();
         StartedShop(WatchPhase.Running);
-
-        // The app (202) starts a .NET helper of its own (203) from its folder, which listens too; the helper's pid is
-        // lower, so that an order by pid alone would take it first.
-        Process(203, @"C:\Code\Acme\shop\src\Shop.Web\tools\helper\Shop.Helper.exe", parent: 202, startedAfterMinutes: 2, ports: [7885]);
         Process(202, @"C:\Code\Acme\shop\src\Shop.Web\bin\Debug\net11.0\Shop.Web.exe", parent: 201, startedAfterMinutes: 1, ports: [7462]);
+        Process(203, @"D:\Other\Shop.Helper\bin\Shop.Helper.exe", parent: 202, startedAfterMinutes: 2, ports: [7885]);
 
-        RunningHost app = Assert.Single(Discover());
+        // As stop --port and --id look: every .NET app that listens, under the roots or not.
+        RunningHost helper = Assert.Single(Discover(all: true), h => h.Ports.Contains(7885));
 
-        Assert.Equal((202, 200, false), (app.Pid, app.SupervisorPid, app.Pending));
-        Assert.Equal([7462], app.Ports);
+        Assert.Equal((203, "Shop.Helper"), (helper.Pid, helper.Name));
+        Assert.Null(helper.Run);
     }
 
     [Fact]

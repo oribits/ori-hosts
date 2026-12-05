@@ -158,5 +158,9 @@ public sealed partial class RunStateStore
         catch (IOException) {
             return null;
         }
+        catch (UnauthorizedAccessException) {
+            // Another process holds it in a way that denies reading, or its permissions do: no record, as for a locked one.
+            return null;
+        }
     }
 }

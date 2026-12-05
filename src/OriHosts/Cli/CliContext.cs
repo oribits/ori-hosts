@@ -188,6 +188,7 @@ public sealed class CliContext : IDisposable
     public async Task<int> RunAsync(Func<Task<int>> body)
     {
         LastFailureKind = null;
+        Interlocked.Increment(ref _running);
         try {
             return await body();
         }
@@ -217,7 +218,18 @@ public sealed class CliContext : IDisposable
             // A file that is locked, missing or not ours, or a program that would not start: say so, without a stack trace.
             return Fail(e.Message, ExitCodes.Failed, "failed");
         }
+        finally {
+            Interlocked.Decrement(ref _running);
+        }
     }
+
+    /// <summary>
+    /// True while a command body is at work: once the command line's invocation has returned, only when
+    /// System.CommandLine stopped waiting for it (Ctrl+C, and it did not end in the time it had).
+    /// </summary>
+    public bool StillRunning => Volatile.Read(ref _running) > 0;
+
+    private int _running;
 
     /// <summary>
     /// Reports a failure a person can act on and gives its exit code. The kind (not-found, usage, config, refused,

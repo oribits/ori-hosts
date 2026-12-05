@@ -58,9 +58,9 @@ public sealed class Supervisor
 
         using var log = new LogSink(_plan.Log, _plan.ErrorLog, MaxLogBytes, _plan.Watch ? OnWatch : null);
 
-        // Under watch, every second: a change whose end watch did not say in words this tool knows is taken as done once
-        // it falls quiet (WatchPhaseTracker.QuietTime), and a record that could not be written is tried again.
-        using Timer? settle = _plan.Watch ? new Timer(_ => Tick(log), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)) : null;
+        // Every second: a record that could not be written is tried again; under watch, a change whose end watch did not
+        // say in words this tool knows is also taken as done once it falls quiet (WatchPhaseTracker.QuietTime).
+        using var settle = new Timer(_ => Tick(log), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         var start = new ProcessStartInfo(_plan.File) {
             WorkingDirectory = _plan.WorkingDirectory,
             UseShellExecute = false,
@@ -227,7 +227,7 @@ public sealed class Supervisor
     /// <summary>
     /// Writes the record as this supervisor knows it now. A record that cannot be written (a reader, an indexer or a
     /// virus scanner holds the file past the store's tries) costs this one update, never the host: the next change of
-    /// phase, the next second under watch, and the end of the run write the whole record again. Called under
+    /// phase, the next second, and the end of the run write the whole record again. Called under
     /// <see cref="_record"/>.
     /// </summary>
     private bool Write(int tries = 1)

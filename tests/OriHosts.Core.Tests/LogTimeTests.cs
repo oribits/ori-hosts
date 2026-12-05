@@ -394,6 +394,88 @@ public class WatchOutputTests
     }
 
     [Fact]
+    public void A_project_load_longer_than_the_quiet_time_is_not_taken_as_done()
+    {
+        // As SDK 11.0.100 wrote it after the project file was saved, with a restore step of 25 s: watch says it loads
+        // the projects, then nothing (not even MSBuild's lines) until it has; the old app answers the whole time.
+        DateTimeOffset at = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+        var tracker = new WatchPhaseTracker();
+        tracker.Read("dotnet watch ⌚ Waiting for changes", at);
+        tracker.Read(@"dotnet watch ⌚ File updated: .\Shop.Api.csproj", at);
+        tracker.Read("dotnet watch ⌚ Loading projects ...", at.AddMilliseconds(61));
+        tracker.Read("info: Microsoft.AspNetCore.Hosting.Diagnostics[1]", at.AddSeconds(16));
+        tracker.Read("      Request starting HTTP/1.1 GET http://localhost:7893/ - - -", at.AddSeconds(16));
+
+        Assert.False(tracker.Settle(at.AddSeconds(25)));
+        Assert.Equal(WatchPhase.Building, tracker.Phase);
+
+        // Loaded: from here watch has the quiet time again to say how the change went, and says it.
+        DateTimeOffset loaded = at.AddMilliseconds(25764);
+        tracker.Read("dotnet watch ⌚ Loaded 1 project(s) in 25.7s.", loaded);
+        Assert.False(tracker.Settle(loaded + WatchPhaseTracker.QuietTime - TimeSpan.FromSeconds(1)));
+        tracker.Read("dotnet watch ⌚ No managed code changes to apply.", loaded.AddMilliseconds(31));
+        Assert.Equal((WatchPhase.Running, false), (tracker.Phase, tracker.Assumed));
+
+        // Should the end be worded otherwise, the fallback counts from the loaded line.
+        var other = new WatchPhaseTracker();
+        other.Read("dotnet watch ⌚ Waiting for changes", at);
+        other.Read(@"dotnet watch ⌚ File updated: .\Shop.Api.csproj", at);
+        other.Read("dotnet watch ⌚ Loading projects ...", at);
+        other.Read("dotnet watch ⌚ Loaded 1 project(s) in 25.7s.", loaded);
+        Assert.False(other.Settle(loaded + WatchPhaseTracker.QuietTime - TimeSpan.FromSeconds(1)));
+        Assert.True(other.Settle(loaded + WatchPhaseTracker.QuietTime));
+    }
+
+    [Fact]
+    public void A_line_of_msbuild_s_during_a_change_counts_as_work_and_a_line_of_the_app_s_does_not()
+    {
+        DateTimeOffset at = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);
+        var tracker = new WatchPhaseTracker();
+        tracker.Read("dotnet watch ⌚ Waiting for changes", at);
+        tracker.Read(@"dotnet watch ⌚ File updated: D:\x\Shop.Core\Greeting.cs", at);
+        tracker.Read("info: the app goes on writing", at.AddSeconds(10));
+        tracker.Read("  Determining projects to restore...", at.AddSeconds(15));
+
+        Assert.False(tracker.Settle(at + WatchPhaseTracker.QuietTime));
+        Assert.True(tracker.Settle(at.AddSeconds(15) + WatchPhaseTracker.QuietTime));
+    }
+
+    [Fact]
+    public void A_change_the_app_makes_to_its_own_folder_while_the_code_does_not_build_keeps_the_failed_build()
+    {
+        // As SDK 11.0.100 wrote it: a compile error, then a file the app writes under its project folder (added, then
+        // updated), and a text file; watch says the compile error again each time. Saving the code as the app runs it
+        // then changes no code: what runs is what is saved, and the failed build is over.
+        string[] lines = [
+            "dotnet watch ⌚ Waiting for changes",
+            @"dotnet watch ⌚ File updated: .\Program.cs",
+            "dotnet watch 🔥 Unable to apply changes due to compilation errors.",
+            @"dotnet watch ❌ D:\x\Shop.Api\Program.cs(2,32): error CS1002: ; expected",
+            @"dotnet watch ⌚ File added: .\app-data.txt",
+            "dotnet watch ⌚ Loading projects ...",
+            "dotnet watch ⌚ Loaded 1 project(s) in 0.1s.",
+            "dotnet watch 🔥 Unable to apply changes due to compilation errors.",
+            @"dotnet watch ❌ D:\x\Shop.Api\Program.cs(2,32): error CS1002: ; expected",
+            @"dotnet watch ⌚ File updated: .\app-data.txt",
+            "dotnet watch 🔥 Unable to apply changes due to compilation errors.",
+            @"dotnet watch ❌ D:\x\Shop.Api\Program.cs(2,32): error CS1002: ; expected",
+            @"dotnet watch ⌚ File updated: .\readme.txt",
+            "dotnet watch 🔥 Unable to apply changes due to compilation errors.",
+            @"dotnet watch ❌ D:\x\Shop.Api\Program.cs(2,32): error CS1002: ; expected",
+        ];
+        var tracker = new WatchPhaseTracker();
+        foreach (string line in lines) {
+            tracker.Read(line);
+        }
+
+        Assert.Equal((WatchPhase.Running, true), (tracker.Phase, tracker.LastBuildFailed));
+
+        tracker.Read(@"dotnet watch ⌚ File updated: .\Program.cs");
+        tracker.Read("dotnet watch ⌚ No managed code changes to apply.");
+        Assert.Equal((WatchPhase.Running, false), (tracker.Phase, tracker.LastBuildFailed));
+    }
+
+    [Fact]
     public void A_restart_a_first_build_and_a_build_after_a_wait_are_never_cut_short()
     {
         DateTimeOffset at = new(2026, 1, 5, 10, 0, 0, TimeSpan.Zero);

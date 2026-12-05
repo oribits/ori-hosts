@@ -593,7 +593,10 @@ looked at.
 Watch says how a change ended in English messages this tool knows (checked against SDK 11.0.100). Should a change
 end with a message it does not know (an older SDK pinned by a repository's `global.json`, or watch in another
 language), the host would look as if it were still building: so a change applied to the running app is taken as
-done once watch has said nothing of it for 20 seconds, and the host's record says so in `phaseAssumed`.
+done once watch has said nothing of it for 20 seconds, and the host's record says so in `phaseAssumed`. Work that is
+visibly going on holds that off: a line of the build's counts as watch saying something (a line of the app's does
+not), and while watch loads the projects again after a project file was saved (from `Loading projects` to `Loaded`),
+however long a restore takes, the change is never taken as done.
 
 ```json
 {

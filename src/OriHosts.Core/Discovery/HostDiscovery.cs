@@ -67,18 +67,16 @@ public sealed partial class HostDiscovery
         }
 
         // A run's app is the .NET app nearest to the dotnet run or watch its supervisor started. Another one further
-        // down (a helper process the app started) belongs to that run: it is no host of its own, and never the app.
+        // down (a helper process the app started, a second project) is never the app and does not carry the run: it
+        // is described as any process this tool did not start, by the catalog or by its own file name.
         var runApps = apps
             .Where(a => a.State is not null)
             .GroupBy(a => a.State!)
             .ToDictionary(g => g.Key, g => g.OrderBy(a => a.Depth).ThenBy(a => a.Process.Started).First().Process.Pid);
 
-        foreach ((ProcessInfo process, string app, RunState? state, _) in apps) {
+        foreach ((ProcessInfo process, string app, RunState? under, _) in apps) {
+            RunState? state = under is not null && runApps[under] == process.Pid ? under : null;
             if (state is not null) {
-                if (runApps[state] != process.Pid) {
-                    continue;
-                }
-
                 withApp.Add(state);   // its app has come, whether listed or not
             }
 
