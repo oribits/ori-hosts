@@ -32,6 +32,9 @@ const ICONS = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   options: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  docs: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/>',
+  external: '<path d="M7 17 17 7M9 7h8v8"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6M12 17h.01"/>',
 };
 
 function icon(name) {
@@ -171,6 +174,14 @@ function button({ key, label, tone, disabled, title, run, iconName }) {
   }, iconName && !waiting && icon(iconName), label);
 }
 
+/** A small question mark that explains, on hover or focus, what the control beside it does. */
+function help(label, text) {
+  const id = `tip-${Math.random().toString(36).slice(2)}`;
+  return h('span', { class: 'help' },
+    h('button', { type: 'button', class: 'help-button', 'aria-label': label, 'aria-describedby': id }, icon('help')),
+    h('span', { class: 'tip', role: 'tooltip', id }, rich(text)));
+}
+
 function span(from) {
   if (!from) return '';
   let seconds = Math.max(0, Math.floor((Date.now() - new Date(from).getTime()) / 1000));
@@ -258,7 +269,7 @@ async function forceFor(name, isProtected, verb) {
 
 const LOCKED = 'Protected: the dashboard leaves it alone unless dashboard.allowForce is set in the user config.';
 
-function hostActions(host, { endNow = false } = {}) {
+function hostActions(host, { endNow = false, main = false } = {}) {
   const locked = host.protected && !state?.allowForce;
   const run = (verb, path, tone, { now = false, title } = {}) => button({
     key: `${verb}:${host.pid}`,
@@ -279,7 +290,7 @@ function hostActions(host, { endNow = false } = {}) {
     },
   });
   return h('div', { class: 'actions' },
-    run('Restart', `/api/hosts/${host.pid}/restart`),
+    run('Restart', `/api/hosts/${host.pid}/restart`, main ? 'primary' : undefined),
     run('Stop', `/api/hosts/${host.pid}/stop`, 'danger', { title: `Ask ${host.name} to finish, then end it` }),
     endNow && run('End now', `/api/hosts/${host.pid}/stop`, 'danger-quiet', { now: true, title: `End ${host.name} at once, without asking it to finish` }));
 }
@@ -376,7 +387,7 @@ function hostsPage() {
           run: () => act(key('Down', label), () => post('/api/repos/down', { file: repo.file, targets: list })),
         }),
         button({
-          key: key('Build', label), label: 'Build', title: `Build ${label === 'All Hosts' ? 'every host' : label} with dotnet build; the result shows under Activity`,
+          key: key('Build', label), label: 'Build', tone: 'soft', title: `Build ${label === 'All Hosts' ? 'every host' : label} with dotnet build; the result shows under Activity`,
           run: () => act(key('Build', label), () => post('/api/repos/build', { file: repo.file, targets: list })),
         })))));
   });
@@ -446,7 +457,7 @@ function catalogPage() {
         h('p', { class: 'lead' }, `${state.catalog.length} projects can be started`, state.scannedAt ? `, scanned ${span(state.scannedAt)} ago` : '', '.')),
       h('div', { class: 'actions' },
         search('catalog', 'Filter by name or path', 'Filter projects'),
-        button({ key: 'scan', label: 'Scan again', run: () => act('scan', () => post('/api/catalog/scan')) }))),
+        button({ key: 'scan', label: 'Scan again', tone: 'primary', run: () => act('scan', () => post('/api/catalog/scan')) }))),
     items.length
       ? table([['Name'], ['Framework'], ['Ports'], ['Profiles'], ['Project'], ['']], rows)
       : wanted
@@ -475,7 +486,7 @@ function hostPage(pid) {
     back,
     h('div', { class: 'head' },
       h('div', null, h('h1', null, host.name, ' ', hostBadges(host)), h('p', { class: 'lead' }, statusOf(host))),
-      hostActions(host, { endNow: true })),
+      hostActions(host, { endNow: true, main: true })),
     h('div', { class: 'panel pad' }, h('dl', { class: 'facts' },
       fact('Address', address(host)),
       fact('PID', h('span', { class: 'badge' }, host.pid)),
@@ -594,8 +605,8 @@ async function doctorPage() {
         h('p', { class: 'lead' }, problems ? 'Problems found: they are listed first in each section.' : warnings ? 'Some things to look at.' : 'All is well.',
           ' ', h('span', { class: 'when' }, `Last checked at ${clock(Date.now())}.`))),
       h('div', { class: 'actions' },
-        tidyButton(),
-        button({ label: 'Check again', title: 'Look at the hosts, ports and tools again; the catalog is scanned from the Catalog page', run: () => render() }))),
+        h('span', { class: 'with-help' }, tidyButton(), help('What Tidy does', TIDY_HELP)),
+        button({ label: 'Check again', tone: 'primary', title: 'Look at the hosts, ports and tools again; the catalog is scanned from the Catalog page', run: () => render() }))),
     h('div', { class: 'stats' },
       stat('Checks Passed', count('Ok'), 'ok'),
       stat('Warnings', warnings, warnings ? 'warn' : null),
@@ -612,6 +623,8 @@ async function doctorPage() {
   ];
 }
 
+const TIDY_HELP = "Shuts down the idle build servers (MSBuild nodes, the compiler server and the Razor server), which hold memory and can lock files in bin and obj, and forgets the hosts orihosts started that are gone. It refuses while a build runs. The same as 'orihosts tidy'.";
+
 const tidyButton = () => button({
   key: 'tidy', label: 'Tidy', title: 'Shut down idle build servers and forget hosts that are gone, as orihosts tidy does',
   run: () => act('tidy', () => post('/api/tidy')),
@@ -625,10 +638,15 @@ function fixFor(finding) {
   return null;
 }
 
+let portsScope = 'dotnet';   // the ports page shows .NET's listeners unless asked for all
+
 async function portsPage() {
   const [listeners, free] = await Promise.all([get('/api/ports'), get('/api/ports/free')]);
   const wanted = filters.ports.trim().toLowerCase();
-  const shown = listeners.filter((l) => matches(wanted, l.port, l.pid, l.process, l.host, l.address));
+  const dotNet = listeners.filter((l) => l.dotNet);
+  const scoped = portsScope === 'dotnet' ? dotNet : listeners;
+  const shown = scoped.filter((l) => matches(wanted, l.port, l.pid, l.process, l.host, l.address));
+  const scopes = [['dotnet', '.NET', `${dotNet.length}`, 'Hosts, dotnet itself and other .NET apps'], ['all', 'All', `${listeners.length}`, 'Every process that listens on a TCP port']];
   const block = free[0];
   const rows = shown.map((l) => h('tr', null,
     h('td', { class: 'num mono' }, l.port),
@@ -638,8 +656,16 @@ async function portsPage() {
     h('td', null, l.host ? h('a', { class: 'name', href: `#/host/${l.pid}` }, l.host) : dash())));
   return [
     h('div', { class: 'head' },
-      h('div', null, h('h1', null, 'Ports'), h('p', { class: 'lead' }, `${plural(listeners.length, 'port is', 'ports are')} listened on, and by whom.`)),
-      h('div', { class: 'actions' }, listeners.length > 0 && search('ports', 'Filter by port, PID or process', 'Filter ports'), button({ label: 'Refresh', run: () => render() }))),
+      h('div', null, h('h1', null, 'Ports'), h('p', { class: 'lead' },
+        `${plural(listeners.length, 'port is', 'ports are')} listened on, ${dotNet.length} of them by .NET.`)),
+      h('div', { class: 'actions' },
+        listeners.length > 0 && h('div', { class: 'seg', role: 'group', 'aria-label': 'Which processes' },
+          scopes.map(([scope, label, count, title]) => h('button', {
+            type: 'button', 'aria-pressed': String(scope === portsScope), title,
+            onclick: () => { portsScope = scope; render(); },
+          }, label, h('span', { class: 'seg-count' }, count)))),
+        listeners.length > 0 && search('ports', 'Filter by port, PID or process', 'Filter ports'),
+        button({ label: 'Refresh', tone: 'primary', run: () => render() }))),
     block && h('div', { class: 'panel pad free' },
       h('div', null,
         h('div', { class: 'label' }, 'Next Free Ports'),
@@ -655,7 +681,10 @@ async function portsPage() {
       ? empty('ports', 'Nothing Listens', 'No process listens on a TCP port right now.')
       : shown.length
         ? table([['Port', 'num'], ['Address'], ['PID', 'num'], ['Process'], ['Host']], rows)
-        : empty('search', 'No Matching Ports', `No port, PID or process holds “${filters.ports.trim()}”.`),
+        : !scoped.length
+          ? empty('ports', 'No .NET Process Listens', ['No host, dotnet or other .NET app listens on a TCP port right now. ',
+            h('a', { href: '#/ports', onclick: (event) => { event.preventDefault(); portsScope = 'all'; render(); } }, 'Show all processes'), '.'])
+          : empty('search', 'No Matching Ports', `No port, PID or process holds “${filters.ports.trim()}”.`),
   ];
 }
 
@@ -791,6 +820,7 @@ function decorate() {
     const text = [...link.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
     if (text) link.replaceChild(h('span', { class: 'text' }, text.textContent), text);
     link.prepend(icon(link.dataset.icon));
+    if (link.classList.contains('external')) link.append(h('span', { class: 'ext' }, icon('external')));
   }
   document.getElementById('copyright').textContent = `© ${new Date().getFullYear()} Ori Bits LLC`;
   drawThemes();

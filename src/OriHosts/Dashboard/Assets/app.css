@@ -47,6 +47,8 @@
   --shadow:    0 1px 2px rgb(11 18 32 / .06), 0 14px 32px -12px rgb(11 18 32 / .3);
 
   --radius: 10px;
+  /* Buttons and inputs that sit side by side share one height, so their edges and text line up. */
+  --control: 32px;
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
   --sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
 }
@@ -117,6 +119,8 @@ nav a {
 nav a:hover { text-decoration: none; color: #ffffff; background: rgb(255 255 255 / .07); }
 nav a[aria-current="page"] { color: #ffffff; font-weight: 600; }
 nav a[aria-current="page"] svg { color: var(--gold); }
+nav a.external { margin-left: auto; }
+nav a.external .ext svg.icon { width: 13px; height: 13px; margin-left: -3px; opacity: .7; }
 nav a[aria-current="page"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--gold); }
 .count {
   min-width: 20px;
@@ -143,6 +147,7 @@ nav a[aria-current="page"]::after { content: ""; position: absolute; left: 10px;
   place-items: center;
   width: 30px;
   height: 26px;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -256,8 +261,9 @@ button {
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  padding: 5px 13px;
-  min-height: 30px;
+  line-height: 1.25;
+  padding: 0 13px;
+  min-height: var(--control);
   border-radius: 7px;
   border: 1px solid var(--line-2);
   background: var(--raised);
@@ -268,6 +274,9 @@ button {
 button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); }
+/* A secondary action beside solid ones: tinted, so it neither shouts nor looks unfinished as a white box would. */
+button.soft { background: var(--guard-bg); border-color: transparent; color: var(--guard-text); }
+button.soft:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, var(--raised)); border-color: transparent; color: var(--guard-text); }
 button.danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 button.danger:hover:not(:disabled) { background: var(--danger-hover); border-color: var(--danger-hover); color: var(--on-danger); }
 button:disabled { opacity: .55; cursor: default; }
@@ -286,8 +295,9 @@ button svg.icon { width: 15px; height: 15px; }
 
 input[type="search"] {
   font: inherit;
-  padding: 6px 12px;
-  min-height: 32px;
+  line-height: normal;
+  padding: 0 12px;
+  height: var(--control);
   width: 300px;
   max-width: 100%;
   border: 1px solid var(--line-2);
@@ -399,7 +409,7 @@ code {
 
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-button.icon { padding: 5px 7px; }
+button.icon { padding: 0 8px; }
 button.icon svg.icon { top: 0; }
 button.danger-quiet { color: var(--bad-text); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 button.danger-quiet:hover:not(:disabled) { color: var(--on-danger); background: var(--danger); border-color: var(--danger); }
@@ -421,6 +431,9 @@ tr.guarded td:first-child { box-shadow: inset 3px 0 0 var(--guard-text); }
 .finding > button { flex: none; }
 
 .seg { display: inline-flex; margin-left: auto; margin-right: 8px; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.actions .seg { margin: 0; }
+.seg-count { margin-left: 6px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.seg button[aria-pressed="true"] .seg-count { color: var(--text); }
 .seg button { min-height: 26px; padding: 2px 10px; border: 0; background: transparent; color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 
@@ -435,7 +448,7 @@ tr.guarded td:first-child { box-shadow: inset 3px 0 0 var(--guard-text); }
   .bar { gap: 6px; padding: 0 10px; overflow-x: auto; }
   nav a { padding: 0 8px; }
   .head > .actions { margin-bottom: 16px; }
-  nav a span.text { display: none; }
+  nav a span.text, nav a .ext { display: none; }
   .live { font-size: 0; gap: 0; }
   .brand .text { display: none; }
   main { padding: 20px 12px 32px; }
@@ -448,10 +461,40 @@ tr.guarded td:first-child { box-shadow: inset 3px 0 0 var(--guard-text); }
 @media (prefers-reduced-motion: no-preference) {
   button, nav a, .theme button { transition: background-color .12s, border-color .12s, color .12s; }
   .side { animation: slide-in .16s ease-out; }
+  .help .tip { transition: opacity .12s, visibility .12s; }
   .toast { animation: rise .16s ease-out; }
 }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0; } }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+
+/* a question mark beside a control: what it does shows on hover or focus */
+.with-help { display: inline-flex; align-items: center; gap: 2px; }
+.help { position: relative; display: inline-flex; }
+button.help-button { min-height: 0; padding: 4px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); }
+button.help-button:hover:not(:disabled) { color: var(--accent); }
+button.help-button svg.icon { width: 16px; height: 16px; top: 0; }
+.help .tip {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 8px);
+  right: -8px;
+  width: 300px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: normal;
+  visibility: hidden;
+  opacity: 0;
+}
+.help:hover .tip, .help:focus-within .tip { visibility: visible; opacity: 1; }
+.help .tip code { white-space: nowrap; }
 
 .empty.trouble svg.icon { color: var(--warn-text); }
 .empty.trouble span { max-width: 560px; }

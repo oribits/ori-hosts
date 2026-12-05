@@ -38,7 +38,8 @@ public sealed record StateJson(
 
 public sealed record VersionJson(string Version);
 
-public sealed record ListenerJson(int Port, string Address, int Pid, string Process, string? Host, bool Exposed);
+/// <summary>A port listened on. DotNet: a host, the dotnet muxer (watch's browser refresh, the SDK), a .NET app, or IIS Express.</summary>
+public sealed record ListenerJson(int Port, string Address, int Pid, string Process, string? Host, bool Exposed, bool DotNet);
 
 /// <summary>A host's log: the file shown, its last lines, and which kinds of log the host has (output, errors, app).</summary>
 public sealed record LogJson(string? File, IReadOnlyList<string> Lines, IReadOnlyList<string> Sources);

@@ -136,8 +136,10 @@ public sealed class DashboardTests : IAsyncLifetime
         Assert.StartsWith("default-src 'self'", Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
         string page = await response.Content.ReadAsStringAsync();
         Assert.Contains("/app.js", page);
-        Assert.DoesNotContain("http://", page);    // nothing fetched from elsewhere
-        Assert.DoesNotContain("https://", page);
+        // Nothing fetched from elsewhere: no script, image or stylesheet from another site. A link to the docs is fine.
+        Assert.DoesNotMatch("""src="https?://""", page);
+        Assert.DoesNotMatch("""<link[^>]+href="https?://""", page);
+        Assert.Contains("""href="https://oribits.github.io/ori-hosts/" target="_blank" rel="noreferrer""", page);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/app.js"))).Status);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/app.css"))).Status);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Get, "/theme.js"))).Status);
@@ -213,6 +215,24 @@ public sealed class DashboardTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains("Shop__ApiKey", body);
         Assert.DoesNotContain("made-up-key-123", body);
+    }
+
+    [Fact]
+    public async Task The_ports_say_which_listeners_belong_to_dotnet()
+    {
+        _processes.Add(50, _temp.PathTo("tools", "sqlservr.exe"), "sqlservr.exe");
+        _processes.Add(51, _temp.PathTo("sdk", "dotnet.exe"), "dotnet.exe");
+        _ports.Open.Add(new Listener(41, 7811, "127.0.0.1"));
+        _ports.Open.Add(new Listener(50, 1433, "127.0.0.1"));
+        _ports.Open.Add(new Listener(51, 54321, "127.0.0.1"));
+
+        (HttpStatusCode status, string body) = await SendAsync(Request(HttpMethod.Get, "/api/ports"));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains("\"port\":7811,\"address\":\"127.0.0.1\",\"pid\":41", body);
+        Assert.Matches("\"port\":7811[^}]*\"dotNet\":true", body);
+        Assert.Matches("\"port\":1433[^}]*\"dotNet\":false", body);
+        Assert.Matches("\"port\":54321[^}]*\"dotNet\":true", body);
     }
 
     [Fact]

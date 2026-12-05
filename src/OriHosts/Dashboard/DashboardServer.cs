@@ -326,15 +326,21 @@ public sealed class DashboardServer : IAsyncDisposable
                 async workspace => {
                     DiscoveryInput snapshot = workspace.TakeSnapshot();
                     IReadOnlyList<RunningHost> hosts = workspace.Discovery.Discover(snapshot, all: true);
+                    var identifier = new DotNetAppIdentifier();
                     IReadOnlyList<ListenerJson> listeners = [.. snapshot.Listeners
                         .OrderBy(l => l.Port)
-                        .Select(l => new ListenerJson(
-                            l.Port,
-                            l.Address,
-                            l.Pid,
-                            snapshot.Processes.TryGetValue(l.Pid, out ProcessInfo? process) ? process.Name : "",
-                            hosts.FirstOrDefault(h => h.Pid == l.Pid)?.Name,
-                            l.Address is "0.0.0.0" or "::"))];
+                        .Select(l => {
+                            ProcessInfo? process = snapshot.Processes.GetValueOrDefault(l.Pid);
+                            string? host = hosts.FirstOrDefault(h => h.Pid == l.Pid)?.Name;
+                            return new ListenerJson(
+                                l.Port,
+                                l.Address,
+                                l.Pid,
+                                process?.Name ?? "",
+                                host,
+                                l.Address is "0.0.0.0" or "::",
+                                host is not null || (process is not null && IsDotNet(process, identifier)));
+                        })];
                     await Write(context, listeners, Json.IReadOnlyListListenerJson);
                 }));
 
@@ -492,6 +498,12 @@ public sealed class DashboardServer : IAsyncDisposable
     }
 
     private static string Count(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
+
+    /// <summary>A process that belongs to .NET development: the dotnet muxer, a .NET app, or IIS Express.</summary>
+    private static bool IsDotNet(ProcessInfo process, DotNetAppIdentifier identifier) =>
+        DotNetAppIdentifier.IsDotnetMuxer(process) ||
+        identifier.AppPath(process) is not null ||
+        Path.GetFileNameWithoutExtension(process.Name).StartsWith("iisexpress", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>As 'orihosts tidy' does, but a running build keeps its servers rather than being broken.</summary>
     private static string ShutDownBuildServers(HostWorkspace workspace)
