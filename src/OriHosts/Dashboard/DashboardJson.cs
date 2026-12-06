@@ -23,8 +23,11 @@ public sealed record RepoJson(
     IReadOnlyDictionary<string, List<string>> Groups,
     IReadOnlyList<string> Problems);
 
-/// <summary>One line of what the dashboard did or was told, newest last.</summary>
-public sealed record ActivityJson(DateTime At, string Level, string Message);
+/// <summary>
+/// One line of what the dashboard did or was told, newest last. A host that did not start brings the log that says
+/// why and its last lines.
+/// </summary>
+public sealed record ActivityJson(DateTime At, string Level, string Message, string? Log = null, IReadOnlyList<string>? Lines = null);
 
 /// <summary>Everything the hosts page shows, sent whole each time.</summary>
 public sealed record StateJson(

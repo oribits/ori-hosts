@@ -178,7 +178,8 @@ main { flex: 1; width: 100%; max-width: 1320px; margin: 0 auto; padding: 28px 24
 h1 { font-size: 22px; line-height: 1.25; font-weight: 700; margin: 0 0 4px; letter-spacing: -.01em; }
 h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 650; margin: 32px 0 10px; }
 h2 .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
-h2.path { font: 600 13px var(--mono); word-break: break-all; }
+h2.path { font: 600 13px var(--mono); word-break: break-all; scroll-margin-top: 72px; }
+h2.path:focus { outline: none; }
 .lead { color: var(--muted); margin: 0 0 20px; font-size: 14.5px; }
 .lead .when { white-space: nowrap; }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -306,6 +307,18 @@ input[type="search"] {
   color: var(--text);
 }
 input[type="search"]::placeholder { color: var(--muted); }
+.jump { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.jump select {
+  font: inherit;
+  color: var(--text);
+  height: var(--control);
+  width: 360px;
+  max-width: 100%;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--raised);
+}
 kbd { font: 11.5px var(--mono); padding: 1px 5px; border: 1px solid var(--line-2); border-radius: 4px; background: var(--raised); }
 
 /* ---- hosts page -------------------------------------------------------------------------------------------- */
@@ -325,6 +338,12 @@ kbd { font: 11.5px var(--mono); padding: 1px 5px; border: 1px solid var(--line-2
 .activity time { flex: none; width: 96px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .activity .error { color: var(--bad-text); font-weight: 600; }
 .activity .warning { color: var(--warn-text); font-weight: 600; }
+.activity .what { min-width: 0; flex: 1; }
+.activity details { margin-top: 6px; }
+.activity summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.activity details .file { margin: 6px 0; font: 12px var(--mono); color: var(--muted); word-break: break-all; }
+.activity details .file svg.icon { position: relative; top: 2px; margin-right: 6px; }
+pre.log.short { height: auto; min-height: 0; max-height: 320px; border: 1px solid var(--line); border-radius: 7px; padding: 10px 14px; }
 
 /* ---- host page --------------------------------------------------------------------------------------------- */
 

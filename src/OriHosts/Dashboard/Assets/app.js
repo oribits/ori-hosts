@@ -11,6 +11,7 @@ let leave = () => {};    // ends whatever the current page keeps open (a log str
 let toastTimer = 0;
 let focusFilter = false; // '/' was pressed on a page without a search: focus the catalog's once it is drawn
 const busy = new Set();  // actions under way, by key, so a redraw keeps their buttons waiting
+const opened = new Set(); // activity lines whose log lines are shown, by time and text, so a redraw keeps them open
 
 // ---- icons ---------------------------------------------------------------------------------------------------
 
@@ -412,7 +413,7 @@ function hostsPage() {
   });
 
   const activity = [...state.activity].reverse().slice(0, 12).map((line) =>
-    h('li', null, h('time', { datetime: line.at, title: moment(line.at) }, clock(line.at)), h('span', { class: line.level }, line.message)));
+    h('li', null, h('time', { datetime: line.at, title: moment(line.at) }, clock(line.at)), activityText(line)));
 
   const stoppable = hosts.filter((x) => !x.protected);
   const kept = hosts.length - stoppable.length;
@@ -452,6 +453,21 @@ function hostsPage() {
     activity.length > 0 && h('h2', null, 'Activity'),
     activity.length > 0 && h('div', { class: 'panel' }, h('ul', { class: 'activity' }, activity)),
   ];
+}
+
+/** An activity line; one about a host that did not start can open to the last lines of the log that says why. */
+function activityText(line) {
+  const text = h('span', { class: line.level }, rich(line.message));
+  if (!line.lines?.length) return h('div', { class: 'what' }, text);
+  const key = `${line.at}|${line.message}`;
+  return h('div', { class: 'what' }, text,
+    h('details', {
+      open: opened.has(key),
+      ontoggle: (event) => { if (event.target.open) opened.add(key); else opened.delete(key); },
+    },
+    h('summary', null, 'Show the log'),
+    line.log && h('div', { class: 'file' }, icon('file'), line.log),
+    h('pre', { class: 'log short' }, line.lines.join('\n'))));
 }
 
 function catalogPage() {
@@ -707,6 +723,9 @@ async function portsPage() {
   ];
 }
 
+/** The folder a file is in, by name: a repository's, for its orihosts.json. */
+const folderOf = (path) => path.split(/[\\/]/).slice(-2, -1)[0] || path;
+
 async function configPage() {
   const config = await get('/api/config');
   const file = (f) => [
@@ -716,11 +735,35 @@ async function configPage() {
       ? h('div', { class: 'panel' }, h('pre', { class: 'code' }, f.text))
       : f.problems.length === 0 && empty('file', 'Not written yet', "'orihosts init --global' writes it with your roots and the defaults."),
   ];
+  const files = [config.user, ...config.repos];
+  const id = (i) => `config-file-${i}`;
+  const jump = files.length > 1 && h('label', { class: 'jump' },
+    h('span', null, 'Go to'),
+    h('select', {
+      'aria-label': 'Go to a config file',
+      onchange: (event) => {
+        const target = document.getElementById(event.target.value);
+        event.target.value = '';
+        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        target?.focus({ preventScroll: true });
+      },
+    },
+    h('option', { value: '' }, 'Choose a file…'),
+    files.map((f, i) => h('option', { value: id(i), title: f.file }, i === 0 ? 'User config' : folderOf(f.file)))));
+  const section = (f, i) => {
+    const [heading, ...rest] = file(f);
+    heading.id = id(i);
+    heading.tabIndex = -1;
+    return [heading, ...rest];
+  };
   return [
-    h('h1', null, 'Config'),
-    h('p', { class: 'lead' }, 'The settings in effect, read-only. Values that look like secrets are masked.'),
-    ...file({ ...config.user, text: config.user.exists || config.user.problems.length ? config.user.text : null }),
-    ...config.repos.flatMap(file),
+    h('div', { class: 'head' },
+      h('div', null,
+        h('h1', null, 'Config'),
+        h('p', { class: 'lead' }, 'The settings in effect, read-only. Values that look like secrets are masked.')),
+      jump && h('div', { class: 'actions' }, jump)),
+    ...section({ ...config.user, text: config.user.exists || config.user.problems.length ? config.user.text : null }, 0),
+    ...config.repos.flatMap((f, i) => section(f, i + 1)),
   ];
 }
 
