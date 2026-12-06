@@ -5,8 +5,8 @@ orihosts dashboard [--port 7390] [--no-open]
 ```
 
 `orihosts dashboard` serves a web page over the same services the commands use. It prints a link and opens it in
-your browser (`--no-open` prints the link only). It runs for as long as the command does: Ctrl+C ends it, and the
-hosts keep running. The port is `dashboard.port` in the [user config](user-config.md#dashboard), 7390 by default.
+your default browser. `--no-open` prints the link only: paste it into another browser to use that one, since the
+link opens the dashboard once. It runs for as long as the command does: Ctrl+C ends it, and the hosts keep running. The port is `dashboard.port` in the [user config](user-config.md#dashboard), 7390 by default.
 
 ![The Hosts page: three running hosts with health, one of them protected, and the repository's up and down buttons](../images/dashboard-hosts.png)
 
@@ -20,7 +20,7 @@ hosts keep running. The port is `dashboard.port` in the [user config](user-confi
 | A project | Opened from its name in the catalog, as `orihosts info` tells it: project, framework, repository with branch and last commit, ports, its `orihosts.json`, launch profiles, databases and log files. |
 | Ports | Every port that something listens on, with the process and the host it belongs to, and a search. A port open on every network interface is marked. Above them, the next free block of ports, as `orihosts newport` finds it, with its `applicationUrl` line to copy. |
 | Doctor | The [`doctor`](troubleshooting.md#doctor) report, problems first, with counts and the time it last checked. A command a finding suggests is set apart, and where the dashboard can do it there is a button beside the finding (Tidy, Scan again). Tidy and Check again are also at the top. Check again looks at hosts, ports and tools again; it does not rescan the catalog. |
-| Config | The user config and each `orihosts.json` in effect, read-only, with values that look like secrets masked, and any problems found in them. A file without problems is marked Valid. |
+| Config | The user config and each `orihosts.json` in effect, read-only, with values that look like secrets masked, and any problems found in them. A file without problems is marked Valid. Go to, at the top, lists the files by their repository's folder and scrolls to the one chosen. |
 
 Press `/` to search the page you are on (on a page without a search, it opens the catalog's), and Esc to clear it.
 
@@ -55,7 +55,10 @@ config files are read again each time, so edits show without a restart.
 What the buttons do:
 
 - Start uses the launch profile and watch setting from `orihosts.json`, as `orihosts start` with no options does.
-  It returns at once, without waiting for the host to answer; the host list shows it when it runs.
+  It returns at once, without waiting for the host to answer; the host list shows it when it runs. The activity
+  list then says how it went, as `orihosts start` would: up at its address, running, still starting after
+  `start.timeoutSec`, or stopped without starting, with the reason its log gives (an error, a missing .NET SDK, an
+  unhandled exception) and the exit code. Show the log, under that line, opens the log's last lines.
 - Start with options (the button beside Start) asks for the launch profile and whether to watch for changes, as
   `--launch-profile` and `--watch` do.
 - Stop asks the host to finish, as `orihosts stop` does: Ctrl+C for a host orihosts started, then, after
@@ -66,8 +69,9 @@ What the buttons do:
   lists them.
 - A protected host's buttons are off unless the user config has `"dashboard": { "allowForce": true }`. With it,
   the action asks for confirmation in a side panel first.
-- Restart stops the host and starts it again with the same profile and watch setting. Like `orihosts restart`, it
-  works for hosts started from a catalog project and for protected hosts.
+- Restart stops the host and starts it again with the same profile and watch setting, and the activity list says
+  how it went, as for Start. Like `orihosts restart`, it works for hosts started from a catalog project and for
+  protected hosts.
 - Up starts the repository's hosts in dependency order, each once the one before is up. It stops at the first host
   that does not come up, and the activity list says which hosts were not started.
 - Down stops the repository's hosts that run from a catalog project, dependants first.

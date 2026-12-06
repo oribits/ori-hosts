@@ -209,6 +209,24 @@ public sealed class DashboardTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_host_started_from_the_page_that_ends_at_once_is_reported_under_activity()
+    {
+        // NoSpawner's supervisor (pid 1) is not running: the host has ended before it started.
+        string project = _temp.WriteProject(Path.Combine("code", "shop", "admin"), "Shop.Admin", "http://localhost:7821");
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(Request(HttpMethod.Post, "/api/catalog/scan"))).Status);
+        string body = $$"""{ "name": {{System.Text.Json.JsonSerializer.Serialize(project)}} }""";
+        Assert.Equal(HttpStatusCode.Accepted, (await SendAsync(Request(HttpMethod.Post, "/api/hosts/start", body: body))).Status);
+
+        string state = "";
+        for (int i = 0; i < 50 && !state.Contains("without starting", StringComparison.Ordinal); i++) {
+            await Task.Delay(100);
+            state = (await SendAsync(Request(HttpMethod.Get, "/api/state"))).Body;
+        }
+
+        Assert.Contains("\"level\":\"error\",\"message\":\"shop/Shop.Admin stopped after", state);
+    }
+
+    [Fact]
     public async Task Changes_need_a_post_from_the_dashboard_s_own_page()
     {
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(Request(HttpMethod.Post, "/api/hosts/41/stop", header: false))).Status);

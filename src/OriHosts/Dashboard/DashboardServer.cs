@@ -15,6 +15,7 @@ using OriHosts.Guards.Orchard;
 using OriHosts.Housekeeping;
 using OriHosts.Info;
 using OriHosts.Io;
+using OriHosts.Launch;
 using OriHosts.Lifecycle;
 using OriHosts.Logs;
 using OriHosts.Platform;
@@ -88,9 +89,9 @@ public sealed class DashboardServer : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await _app.DisposeAsync();
 
-    private void Note(string message, string level = "info")
+    private void Note(string message, string level = "info", string? log = null, IReadOnlyList<string>? lines = null)
     {
-        _activity.Enqueue(new ActivityJson(DateTime.Now, level, message));
+        _activity.Enqueue(new ActivityJson(DateTime.Now, level, message, log, lines is { Count: > 0 } ? lines : null));
         while (_activity.Count > 60) {
             _activity.TryDequeue(out _);
         }
@@ -159,8 +160,9 @@ public sealed class DashboardServer : IAsyncDisposable
                         return;
                     }
 
-                    lifecycle.Launch(preparation);
+                    Launched launched = lifecycle.Launch(preparation);
                     Note($"Starting {preparation.Plan.Name}.");
+                    _ = Task.Run(() => FollowStartAsync(launched));
                     context.Response.StatusCode = StatusCodes.Status202Accepted;
                     await Write(context, new MessageJson($"Starting {preparation.Plan.Name}."), Json.MessageJson);
                 }));
@@ -213,8 +215,9 @@ public sealed class DashboardServer : IAsyncDisposable
                         throw new HostRefusedException($"{host.Name} (pid {host.Pid}) is still running.");
                     }
 
-                    lifecycle.Launch(Prepare(workspace, prepare));
+                    Launched launched = lifecycle.Launch(Prepare(workspace, prepare));
                     Note($"Restarting {host.Name}.");
+                    _ = Task.Run(() => FollowStartAsync(launched));
                     context.Response.StatusCode = StatusCodes.Status202Accepted;
                     await Write(context, new MessageJson($"Restarting {host.Name}."), Json.MessageJson);
                 }));
@@ -725,28 +728,80 @@ public sealed class DashboardServer : IAsyncDisposable
                 }
 
                 Note($"Starting {entry.Name}.");
-                StartupResult result = await lifecycle.WaitAsync(
-                    WaitTarget.From(lifecycle.Launch(preparation)),
-                    new WaitOptions(TimeSpan.FromSeconds(workspace.Config.Start.TimeoutSec)));
-                if (result.Outcome is not (StartupOutcome.Up or StartupOutcome.Running)) {
+                if (!await ReportStartAsync(workspace, lifecycle, lifecycle.Launch(preparation))) {
                     var rest = keys.SkipWhile(k => k != key).Skip(1).ToList();
-                    Note(
-                        $"{entry.Name} did not come up " +
-                        $"({result.Outcome switch {
-                            StartupOutcome.Failed => "it stopped; see its log",
-                            StartupOutcome.BuildFailed => "it did not build; see its log",
-                            _ => "still starting",
-                        }})." +
-                        $"{(rest.Count > 0 ? $" Not started: {string.Join(", ", rest)}." : "")}",
-                        "error");
+                    if (rest.Count > 0) {
+                        Note($"Not started: {string.Join(", ", rest)}.", "warning");
+                    }
+
                     return;
                 }
-
-                Note($"{entry.Name} is {(result.Outcome == StartupOutcome.Up ? "up" : "running")}.");
             }
         }
         catch (Exception e) when (e is HostRefusedException or HostNotFoundException or ConfigException or UsageException) {
             Note(e.Message, "error");
+        }
+    }
+
+    /// <summary>Waits for a host the page started or restarted and says under Activity how it went. Runs after the request ended.</summary>
+    private async Task FollowStartAsync(Launched launched)
+    {
+        try {
+            using HostWorkspace workspace = _workspaces();
+            await ReportStartAsync(workspace, _lifecycles(workspace), launched);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ConfigException) {
+            Note($"Could not follow how {launched.Plan.Name} started: {e.Message}", "warning");
+        }
+    }
+
+    /// <summary>
+    /// Waits as 'orihosts start' does and notes the outcome: up or running; still starting or answering with server errors;
+    /// or ended, with why from its log. True when it is up or running.
+    /// </summary>
+    private async Task<bool> ReportStartAsync(HostWorkspace workspace, HostLifecycle lifecycle, Launched launched)
+    {
+        int limit = workspace.Config.Start.TimeoutSec;
+        StartupResult result = await lifecycle.WaitAsync(WaitTarget.From(launched), new WaitOptions(TimeSpan.FromSeconds(limit)));
+        string name = launched.Plan.Name;
+        string after = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{result.Elapsed.TotalSeconds:0.#} s");
+        switch (result.Outcome) {
+            case StartupOutcome.Up:
+                Note($"{name} is up at {result.Host?.Url} after {after}.");
+                return true;
+
+            case StartupOutcome.Running:
+                Note($"{name} is running (pid {result.Host?.Pid}) after {after}; it listens on no port.");
+                return true;
+
+            case StartupOutcome.Unhealthy:
+                Note(
+                    $"{name} answers {result.Host?.Health?.Code}, a server error, after {limit} s; it keeps running. Its log shows why.",
+                    "warning");
+                return false;
+
+            case StartupOutcome.StillStarting:
+                Note($"{name} is still {result.Phase} after {limit} s; it keeps going. Its log shows how far it got.", "warning");
+                return false;
+
+            default:
+                LaunchPlan plan = launched.Plan;
+                StartFailure failure = StartFailure.Read(plan.Log, plan.ErrorLog, workspace.States.Get(plan.Id)?.ExitCode);
+                string? reason = failure.Reason;
+                string what;
+                if (result.Outcome == StartupOutcome.BuildFailed) {
+                    what = "did not build; dotnet watch waits for a fix";
+                    reason = reason?.Replace(StartFailure.DidNotBuild, "", StringComparison.Ordinal);
+                }
+                else if (result.Host is { Status: HostStatus.Waiting }) {
+                    what = "started, and its app ended; dotnet watch waits for a file to change";
+                }
+                else {
+                    what = $"stopped after {after} without starting{(failure.ExitCode is null ? "" : $" (exit code {failure.ExitCode})")}";
+                }
+
+                Note($"{name} {what}{(reason is null ? "." : $": {reason}.")}", "error", failure.Log, failure.Lines);
+                return false;
         }
     }
 
