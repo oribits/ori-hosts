@@ -18,7 +18,7 @@
 
   <!-- The formatting rules of .editorconfig, checked by the build in every project. -->
   <ItemGroup>
-    <GlobalPackageReference Include="Roslynator.Formatting.Analyzers" Version="5.0.1" />
+    <GlobalPackageReference Include="Roslynator.Formatting.Analyzers" Version="5.1.0" />
   </ItemGroup>
 
 </Project>
